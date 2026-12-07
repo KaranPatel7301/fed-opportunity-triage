@@ -1,0 +1,34 @@
+# Fictional bidder used for the demo. Swap in a real company's profile.
+company: Meridian Data Works LLC
+size_status: small business
+socioeconomic_certifications: []     # not 8(a), not SDVOSB, not WOSB, not HUBZone
+naics_registered: ["541511", "541512", "541519", "518210"]
+facility_clearance: none
+cleared_staff: { tier2_public_trust: 14, secret: 2, top_secret: 0 }
+headcount: 38
+max_comfortable_contract_value_usd: 15000000
+
+core_capabilities:
+  - name: High-volume data reconciliation
+    evidence: Built reconciliation services processing tens of millions of financial records daily (Kafka, FastAPI, Pydantic, SQLAlchemy) with full audit trails.
+  - name: Event-driven data pipelines
+    evidence: Migrated nightly batch ETL to Kafka-based streaming with per-record lineage for a regulated financial client.
+  - name: LLM applications in regulated environments
+    evidence: Deployed agentic assistants over internal databases with token-based authorization checks before any answer is returned.
+  - name: MCP tool layers for agents
+    evidence: Built an MCP server exposing approved data tools to agents, with per-call identity logging.
+  - name: Cloud delivery
+    evidence: Java/Spring Boot and Python services packaged with Docker and deployed on AWS (EC2, RDS).
+
+gaps:
+  - No FedRAMP High delivery yet (has worked inside FedRAMP Moderate boundaries as a subcontractor)
+  - No federal prime contract past performance; two subcontract references
+  - No structured cabling, construction, or facilities work
+
+past_performance:
+  - client: Large asset manager (commercial)
+    scope: Reconciliation engine and MCP-based agent tooling
+    years: 2024-2026
+  - client: Federal civilian agency (as subcontractor)
+    scope: Data pipeline modernization
+    years: 2023-2025

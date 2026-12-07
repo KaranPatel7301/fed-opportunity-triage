@@ -1,0 +1,120 @@
+"""MCP server exposing federal contracting data as tools.
+
+Run standalone over stdio (works with Claude Desktop or any MCP client):
+
+    python -m triage.mcp_server
+
+The orchestrator launches this same process and talks to it as an MCP client,
+so the agents never import the data layer directly. Swapping SAM.gov for an
+agency's internal contract system means swapping this server, not the agents.
+"""
+
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+
+from triage.config import settings
+from triage.data.cache import QuotaError
+from triage.data.sam import SamClient, deadline_days, summarize
+from triage.data.usaspending import UsaSpendingClient
+
+server = MCPServer(
+    name="fed-contracting-data",
+    instructions=(
+        "Federal contracting data from SAM.gov (open opportunities and their documents) "
+        "and USAspending (historical contract awards). Document text is split into "
+        "paragraphs with ids like 'pws#p12'; cite those ids when you use the text."
+    ),
+)
+
+sam = SamClient()
+spending = UsaSpendingClient()
+
+
+@lru_cache(maxsize=64)
+def _docs(notice_id: str):
+    return {d.doc_id: d for d in sam.get_documents(notice_id)}
+
+
+def _err(exc: Exception) -> dict[str, Any]:
+    return {"error": type(exc).__name__, "detail": str(exc)}
+
+
+@server.tool()
+def search_opportunities(
+    keywords: str | None = None,
+    naics: str | None = None,
+    set_aside: str | None = None,
+    days_back: int = 30,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """Search open SAM.gov contract opportunities. keywords match the title. naics is a
+    6-digit NAICS code. set_aside is a SAM set-aside code like SBA, 8A, SDVOSBC, WOSB."""
+    return sam.search(keywords, naics, set_aside, days_back, min(limit, 25))
+
+
+@server.tool()
+def get_opportunity(notice_id: str) -> dict[str, Any]:
+    """Metadata for one opportunity: agency, dates, NAICS, set-aside, contacts, place of
+    performance, and the list of documents available for read_document."""
+    try:
+        opp = sam.get_opportunity(notice_id)
+        docs = _docs(notice_id)
+    except (KeyError, QuotaError) as exc:
+        return _err(exc)
+    return summarize(opp) | {
+        "daysUntilDeadline": deadline_days(opp),
+        "placeOfPerformance": opp.get("placeOfPerformance"),
+        "pointOfContact": [
+            {k: c.get(k) for k in ("fullName", "title", "email")} for c in opp.get("pointOfContact") or []
+        ],
+        "documents": [
+            {"doc_id": d.doc_id, "title": d.title, "paragraphs": len(d.paragraphs)} for d in docs.values()
+        ],
+    }
+
+
+@server.tool()
+def read_document(notice_id: str, doc_id: str, start: int = 1, max_paragraphs: int = 400) -> str:
+    """Read an opportunity document as numbered paragraphs ([doc#pN] text). Use start and
+    max_paragraphs to page through long documents."""
+    try:
+        doc = _docs(notice_id)[doc_id]
+    except KeyError:
+        return json.dumps({"error": "unknown doc_id", "available": list(_docs(notice_id))})
+    sub = doc.model_copy(update={"paragraphs": doc.paragraphs[start - 1 : start - 1 + max_paragraphs]})
+    return sub.render()
+
+
+@server.tool()
+def search_awards(
+    keywords: list[str] | None = None,
+    agency: str | None = None,
+    naics: str | None = None,
+    years_back: int = 5,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """Search past federal contract awards on USAspending, largest first. agency is the
+    top-tier awarding agency name (e.g. 'Department of Veterans Affairs'). Use this to find
+    likely incumbents and typical contract values for similar work."""
+    try:
+        return spending.search_awards(keywords, agency, naics, years_back, min(limit, 25))
+    except QuotaError as exc:
+        return [_err(exc)]
+
+
+@server.resource("triage://capability-profile", description="The bidding company's capability profile")
+def capability_profile() -> str:
+    return (settings.skills_dir / "capability-fit" / "capability_profile.yaml").read_text()
+
+
+def main() -> None:
+    server.run("stdio")
+
+
+if __name__ == "__main__":
+    main()

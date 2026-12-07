@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Federal Opportunity Triage</title>
+<style>
+  :root { --bg:#f6f7f9; --panel:#fff; --ink:#16202c; --muted:#66707d; --line:#e3e6ea;
+          --orch:#4b5563; --extractor:#2563eb; --intel:#7c3aed; --fit:#0f766e; --writer:#b45309; --grounding:#be123c; --screener:#4338ca; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; color:var(--ink); background:var(--bg); }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); background:var(--panel); display:flex; gap:12px; align-items:baseline; }
+  header h1 { font-size:16px; margin:0; } header span { color:var(--muted); }
+  main { display:grid; grid-template-columns: 300px 1fr 1.25fr; gap:14px; padding:14px; height:calc(100vh - 52px); }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; overflow:auto; padding:12px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 10px; }
+  .opp { padding:10px; border:1px solid var(--line); border-radius:6px; margin-bottom:8px; cursor:pointer; }
+  .opp:hover, .opp.active { border-color:var(--extractor); }
+  .opp .t { font-weight:600; } .opp .m { color:var(--muted); font-size:12px; }
+  input { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:6px; margin-bottom:10px; }
+  .ev { display:grid; grid-template-columns:52px 92px 1fr; gap:8px; padding:4px 0; border-bottom:1px dashed var(--line); font-size:12.5px; }
+  .ev .ts { color:var(--muted); font-variant-numeric:tabular-nums; }
+  .ev .ag { font-weight:600; }
+  .stats { display:flex; gap:16px; margin-bottom:10px; color:var(--muted); font-size:12px; }
+  .badge { display:inline-block; padding:3px 9px; border-radius:99px; font-weight:700; font-size:12px; color:#fff; }
+  .bid { background:#15803d; } .bid_with_teaming { background:#b45309; } .no_bid { background:#b91c1c; }
+  .memo h3 { margin:16px 0 6px; font-size:14px; }
+  .memo li { margin:4px 0; }
+  .cite { font-size:11px; padding:1px 5px; border-radius:4px; background:#eef2ff; color:#3730a3; cursor:help; margin-left:3px; position:relative; }
+  .cite.award { background:#f5f3ff; color:#6d28d9; }
+  .judg { color:var(--muted); font-style:italic; }
+  .gates span { margin-right:8px; font-size:12px; }
+  #tip { position:fixed; max-width:420px; background:#111827; color:#f9fafb; padding:8px 10px; border-radius:6px; font-size:12px; display:none; pointer-events:none; z-index:9; }
+  .empty { color:var(--muted); }
+</style>
+</head>
+<body>
+<header><h1>Federal Opportunity Triage</h1><span>SAM.gov + USAspending via MCP · multi-agent · cited bid/no-bid briefs</span></header>
+<main>
+  <section>
+    <h2>Opportunities</h2>
+    <input id="q" placeholder="Filter by title keywords, press Enter">
+    <div id="opps" class="empty">Loading...</div>
+  </section>
+  <section>
+    <h2>Agent trace</h2>
+    <div class="stats" id="stats"></div>
+    <div id="trace" class="empty">Pick an opportunity to run triage.</div>
+  </section>
+  <section class="memo">
+    <h2>Brief</h2>
+    <div id="memo" class="empty">The cited memo appears here.</div>
+  </section>
+</main>
+<div id="tip"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let paragraphs = {}, awards = {};
+
+async function loadOpps(keywords) {
+  const url = "/api/opportunities" + (keywords ? "?keywords=" + encodeURIComponent(keywords) : "");
+  const list = await (await fetch(url)).json();
+  $("opps").className = "";
+  $("opps").innerHTML = list.length ? list.map(o => `
+    <div class="opp" data-id="${esc(o.noticeId)}">
+      <div class="t">${esc(o.title)}</div>
+      <div class="m">${esc(o.noticeId)} · NAICS ${esc(o.naicsCode)} · due ${esc((o.responseDeadLine||"").slice(0,10))}</div>
+      <div class="m">${esc(o.setAside || "No set-aside")}</div>
+    </div>`).join("") : '<div class="empty">No matches.</div>';
+  document.querySelectorAll(".opp").forEach(el => el.onclick = () => run(el.dataset.id, el));
+}
+
+async function run(id, el) {
+  document.querySelectorAll(".opp").forEach(e => e.classList.remove("active"));
+  el.classList.add("active");
+  $("trace").className = ""; $("trace").innerHTML = ""; $("memo").innerHTML = '<span class="empty">Running...</span>';
+  const { run_id } = await (await fetch(`/api/runs/${id}`, { method: "POST" })).json();
+  const src = new EventSource(`/api/runs/${run_id}/events`);
+  let calls = 0, tools = 0, tokens = 0;
+  src.onmessage = (m) => {
+    const e = JSON.parse(m.data);
+    if (e.kind === "llm_call") calls++;
+    if (e.kind === "tool_call") tools++;
+    if (e.kind === "llm_done") tokens += (e.input_tokens || 0) + (e.output_tokens || 0);
+    $("stats").innerHTML = `<span>${e.t}s</span><span>${calls} LLM calls</span><span>${tools} MCP tool calls</span><span>${tokens.toLocaleString()} tokens</span>`;
+    if (["llm_done", "tool_result"].includes(e.kind)) return;
+    const color = `var(--${e.agent === "orchestrator" ? "orch" : e.agent})`;
+    $("trace").insertAdjacentHTML("beforeend",
+      `<div class="ev"><span class="ts">${e.t.toFixed(1)}s</span><span class="ag" style="color:${color}">${esc(e.agent)}</span><span>${esc(e.summary || e.kind)}</span></div>`);
+    $("trace").parentElement.scrollTop = 1e9;
+  };
+  src.addEventListener("end", async () => { src.close(); showResult(await (await fetch(`/api/runs/${run_id}`)).json()); });
+}
+
+function showResult({ result, error }) {
+  if (error) { $("memo").innerHTML = `<div style="color:#b91c1c">${esc(error)}</div>`; return; }
+  paragraphs = {};
+  result.requirements.requirements.forEach(r => r.citations.forEach(c => paragraphs[c.paragraph_id] = c.quote));
+  awards = {}; result.intel.likely_incumbents.forEach(i => i.award_ids.forEach(a => awards[a] = `${i.name}: $${i.total_value_usd.toLocaleString()} (${i.relevance})`));
+  const m = result.memo, g = result.memo_grounding, f = result.fit;
+  const gates = f.gates.map(x => `<span>${x.status === "pass" ? "✓" : x.status === "fail" ? "✗" : "?"} ${esc(x.gate)}</span>`).join("");
+  const sections = m.sections.map(s => `<h3>${esc(s.title)}</h3><ul>${s.claims.map(c => {
+    const cites = c.citations.map(x => `<span class="cite" data-tip="${esc(x.paragraph_id + ': “' + x.quote + '”')}">${esc(x.paragraph_id)}</span>`).join("");
+    const aw = c.award_ids.map(a => `<span class="cite award" data-tip="${esc(awards[a] || a)}">${esc(a)}</span>`).join("");
+    return `<li class="${c.kind === "judgment" ? "judg" : ""}">${esc(c.text)}${cites}${aw}</li>`;
+  }).join("")}</ul>`).join("");
+  $("memo").innerHTML = `
+    <div><span class="badge ${m.recommendation}">${m.recommendation.replace(/_/g, " ").toUpperCase()} · ${m.score}/100</span></div>
+    <p><strong>${esc(m.headline)}</strong></p>
+    <div class="gates">${gates}</div>
+    ${sections}
+    ${m.open_questions.length ? `<h3>Open questions</h3><ul>${m.open_questions.map(q => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}
+    <p class="empty">Grounding: ${g.passed}/${g.checked} claims verified · ${result.revisions} revision(s) · ${g.removed_claims.length} removed · ${result.elapsed_s}s</p>`;
+  document.querySelectorAll(".cite").forEach(el => {
+    el.onmousemove = (ev) => { const t = $("tip"); t.textContent = el.dataset.tip; t.style.display = "block"; t.style.left = ev.clientX + 12 + "px"; t.style.top = ev.clientY + 12 + "px"; };
+    el.onmouseleave = () => $("tip").style.display = "none";
+  });
+}
+
+$("q").addEventListener("keydown", e => { if (e.key === "Enter") loadOpps(e.target.value); });
+loadOpps();
+</script>
+</body>
+</html>

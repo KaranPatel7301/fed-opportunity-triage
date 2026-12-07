@@ -1,0 +1,18 @@
+{
+  "noticeId": "DEMO-0001",
+  "title": "Enterprise Data Platform Modernization and AI Enablement Support Services",
+  "solicitationNumber": "36C10X26Q0142",
+  "fullParentPathName": "VETERANS AFFAIRS, DEPARTMENT OF.VETERANS AFFAIRS, DEPARTMENT OF.TECHNOLOGY ACQUISITION CENTER",
+  "postedDate": "2026-11-30",
+  "type": "Combined Synopsis/Solicitation",
+  "typeOfSetAside": "SBA",
+  "typeOfSetAsideDescription": "Total Small Business Set-Aside (FAR 19.5)",
+  "responseDeadLine": "2027-01-08T14:00:00-05:00",
+  "naicsCode": "541512",
+  "classificationCode": "DA01",
+  "pointOfContact": [{"fullName": "Jordan Ellis", "title": "Contracting Officer", "email": "jordan.ellis@example.gov"}],
+  "placeOfPerformance": {"city": {"name": "Washington"}, "state": {"code": "DC"}},
+  "uiLink": "https://sam.gov/opp/DEMO-0001/view",
+  "resourceLinks": [],
+  "description_text": "SYNTHETIC DEMO FIXTURE. Not a real solicitation.\n\nThe Department of Veterans Affairs intends to award a single firm-fixed-price and labor-hour hybrid task order to modernize its benefits analytics data platform and stand up governed AI services for internal analysts.\n\nThis is a Total Small Business Set-Aside under NAICS 541512 (size standard $34M). Offerors must be registered in SAM.gov at the time of proposal submission.\n\nQuotes are due January 8, 2027 at 2:00 PM Eastern. Questions are due December 18, 2026. See the attached Performance Work Statement for requirements."
+}

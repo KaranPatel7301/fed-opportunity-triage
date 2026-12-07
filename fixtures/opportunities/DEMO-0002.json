@@ -1,0 +1,18 @@
+{
+  "noticeId": "DEMO-0002",
+  "title": "Classified Network Infrastructure Upgrade and Facility Cabling",
+  "solicitationNumber": "W91XYZ-27-R-0007",
+  "fullParentPathName": "DEPT OF DEFENSE.DEPT OF THE ARMY.ARMY CONTRACTING COMMAND",
+  "postedDate": "2026-11-25",
+  "type": "Solicitation",
+  "typeOfSetAside": "8A",
+  "typeOfSetAsideDescription": "8(a) Set-Aside (FAR 19.8)",
+  "responseDeadLine": "2026-12-22T12:00:00-05:00",
+  "naicsCode": "238210",
+  "classificationCode": "N059",
+  "pointOfContact": [{"fullName": "Casey Morgan", "title": "Contract Specialist", "email": "casey.morgan@example.mil"}],
+  "placeOfPerformance": {"city": {"name": "Huntsville"}, "state": {"code": "AL"}},
+  "uiLink": "https://sam.gov/opp/DEMO-0002/view",
+  "resourceLinks": [],
+  "description_text": "SYNTHETIC DEMO FIXTURE. Not a real solicitation.\n\nThe Army Contracting Command seeks an 8(a) certified contractor to install structured cabling, fiber, and network hardware in a SCIF at Redstone Arsenal.\n\nThis requirement is set aside for 8(a) program participants under NAICS 238210. A TOP SECRET facility clearance is required at time of award, and all installers must hold active TS/SCI clearances."
+}

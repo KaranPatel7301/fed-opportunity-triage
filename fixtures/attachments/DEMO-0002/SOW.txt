@@ -1,0 +1,11 @@
+STATEMENT OF WORK. SYNTHETIC DEMO FIXTURE, NOT A REAL SOLICITATION.
+
+1. SCOPE. The Contractor shall furnish all labor, materials, and equipment to install Category 6A copper cabling, single-mode fiber backbone, and associated racks and patch panels within an accredited Sensitive Compartmented Information Facility.
+
+2. CLEARANCES. The Contractor shall possess a TOP SECRET Facility Clearance (FCL) at the time of award. All personnel performing on-site work shall hold an active TS/SCI clearance. Uncleared personnel will not be escorted.
+
+3. LICENSING. Installation work shall be supervised by a licensed electrical contractor registered in the State of Alabama, and all installers shall hold BICSI Installer 2 certification or higher.
+
+4. SCHEDULE. All work shall be completed within 120 calendar days of notice to proceed. On-site work is required five days per week.
+
+5. PAST PERFORMANCE. Offerors shall submit three references for structured cabling projects in accredited classified facilities completed within the last five years.

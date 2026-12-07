@@ -1,0 +1,23 @@
+PERFORMANCE WORK STATEMENT. SYNTHETIC DEMO FIXTURE, NOT A REAL SOLICITATION.
+
+1.0 BACKGROUND. The Veterans Benefits Administration (VBA) runs nightly batch reconciliation between its claims system of record and four downstream reporting databases. Mismatches are currently resolved by hand, and analysts spend an estimated 30 percent of their time reconciling records before any analysis begins.
+
+2.0 OBJECTIVE. The Contractor shall modernize the benefits analytics data platform, replace manual reconciliation with automated, auditable pipelines, and deliver governed generative AI services that let analysts query approved datasets in natural language.
+
+3.1 Data Pipeline Modernization. The Contractor shall migrate existing batch ETL jobs to an event-driven architecture capable of processing at least 20 million records per day, with end-to-end lineage for every record.
+
+3.2 Automated Reconciliation. The Contractor shall design and implement automated reconciliation services that detect, classify, and route record-level mismatches between the system of record and downstream stores, with a full audit trail of every automated correction.
+
+3.3 AI Enablement. The Contractor shall deploy a natural language query capability over approved datasets using large language models hosted within the VA Enterprise Cloud. The capability shall enforce role-based access so that users only receive answers drawn from data they are authorized to view.
+
+3.4 Agent Tooling. The Contractor shall expose approved data sources to AI agents through standardized, auditable tool interfaces, and shall log every tool invocation with the requesting user's identity.
+
+3.5 Security and Compliance. All systems shall operate within the VA Enterprise Cloud at FedRAMP High. Contractor personnel require a favorably adjudicated Tier 2 (Moderate Risk) background investigation before receiving system access. No facility clearance is required.
+
+4.0 KEY PERSONNEL. The Contractor shall provide a Technical Lead with at least eight years of data engineering experience, and a Lead AI Engineer with demonstrated experience deploying LLM-based applications in a regulated environment.
+
+5.0 PERIOD OF PERFORMANCE. One 12-month base period and two 12-month option periods.
+
+6.0 PLACE OF PERFORMANCE. Work is primarily remote, with up to four on-site sessions per year in Washington, DC.
+
+7.0 EVALUATION. Award will be made on a best-value tradeoff basis. Technical approach is significantly more important than price. Relevant past performance on data reconciliation or LLM deployment within the last three years will be evaluated.

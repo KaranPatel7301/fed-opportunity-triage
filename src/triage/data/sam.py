@@ -1,0 +1,209 @@
+"""SAM.gov Get Opportunities client (https://open.gsa.gov/api/get-opportunities-public-api/).
+
+Offline mode reads fixtures/opportunities/*.json and fixtures/attachments/<noticeId>/.
+Live mode calls api.sam.gov on a cache miss and writes every response to .cache/,
+so a given opportunity costs quota exactly once.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from triage.config import settings
+from triage.data.cache import DiskCache, QuotaError, cache_key
+from triage.data.documents import Document, extract_text, to_document
+
+SEARCH_URL = "https://api.sam.gov/opportunities/v2/search"
+
+
+def _mmddyyyy(d: date) -> str:
+    return d.strftime("%m/%d/%Y")
+
+
+def summarize(opp: dict[str, Any]) -> dict[str, Any]:
+    """The handful of fields an agent needs to decide whether to dig in."""
+    return {
+        "noticeId": opp.get("noticeId"),
+        "title": opp.get("title"),
+        "solicitationNumber": opp.get("solicitationNumber"),
+        "agency": opp.get("fullParentPathName"),
+        "type": opp.get("type"),
+        "postedDate": opp.get("postedDate"),
+        "responseDeadLine": opp.get("responseDeadLine"),
+        "naicsCode": opp.get("naicsCode"),
+        "setAside": opp.get("typeOfSetAsideDescription") or opp.get("typeOfSetAside"),
+        "attachments": len(opp.get("resourceLinks") or []),
+        "uiLink": opp.get("uiLink"),
+    }
+
+
+class SamClient:
+    def __init__(self) -> None:
+        self.fixtures = settings.fixtures_dir
+        self.cache = DiskCache(settings.cache_dir / "sam", self.fixtures / "sam")
+        self.calls_made = 0
+
+    # ---------- network ----------
+    def _get(self, url: str, params: dict[str, Any] | None = None) -> httpx.Response:
+        if not settings.live:
+            raise QuotaError("Offline mode: not in fixtures or cache. Set TRIAGE_MODE=live to fetch.")
+        if not settings.sam_api_key:
+            raise QuotaError("SAM_API_KEY is not set.")
+        params = {**(params or {}), "api_key": settings.sam_api_key}
+        resp = httpx.get(url, params=params, timeout=60, follow_redirects=True)
+        self.calls_made += 1
+        if resp.status_code == 429:
+            raise QuotaError("SAM.gov daily quota reached for this key.")
+        resp.raise_for_status()
+        return resp
+
+    # ---------- opportunities ----------
+    def _fixture_opps(self) -> list[dict[str, Any]]:
+        folder = self.fixtures / "opportunities"
+        cached = settings.cache_dir / "sam" / "opportunities"
+        out: dict[str, dict] = {}
+        for d in (folder, cached):
+            if d.exists():
+                for f in sorted(d.glob("*.json")):
+                    opp = json.loads(f.read_text())
+                    out[opp["noticeId"]] = opp
+        return list(out.values())
+
+    def _remember(self, opp: dict[str, Any]) -> None:
+        d = settings.cache_dir / "sam" / "opportunities"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{opp['noticeId']}.json").write_text(json.dumps(opp, indent=2))
+
+    def search(
+        self,
+        keywords: str | None = None,
+        naics: str | None = None,
+        set_aside: str | None = None,
+        days_back: int = 30,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        today = date.today()
+        params: dict[str, Any] = {
+            "postedFrom": _mmddyyyy(today - timedelta(days=days_back)),
+            "postedTo": _mmddyyyy(today),
+            "limit": limit,
+            "ptype": "o,k,p,r",  # solicitations, combined synopsis, presolicitations, sources sought
+        }
+        if keywords:
+            params["title"] = keywords
+        if naics:
+            params["ncode"] = naics
+        if set_aside:
+            params["typeOfSetAside"] = set_aside
+
+        key = cache_key("search", {k: v for k, v in params.items() if k not in {"postedFrom", "postedTo"}} | {"day": str(today)})
+        hit = self.cache.get(key)
+        if hit is None:
+            try:
+                hit = self._get(SEARCH_URL, params).json().get("opportunitiesData", [])
+                self.cache.put(key, hit)
+                for opp in hit:
+                    self._remember(opp)
+            except QuotaError:
+                hit = self._local_search(keywords, naics, set_aside)
+        return [summarize(o) for o in hit[:limit]]
+
+    def _local_search(self, keywords, naics, set_aside) -> list[dict[str, Any]]:
+        words = [w.lower() for w in re.findall(r"\w+", keywords or "")]
+        results = []
+        for opp in self._fixture_opps():
+            blob = f"{opp.get('title', '')} {opp.get('description_text', '')}".lower()
+            if words and not any(w in blob for w in words):
+                continue
+            if naics and opp.get("naicsCode") != naics:
+                continue
+            if set_aside and set_aside.lower() not in str(opp.get("typeOfSetAside", "")).lower():
+                continue
+            results.append(opp)
+        return results
+
+    def get_opportunity(self, notice_id: str) -> dict[str, Any]:
+        for opp in self._fixture_opps():
+            if opp["noticeId"] == notice_id:
+                return opp
+        # live lookup; postedFrom/To are required, so use the max one-year window
+        today = date.today()
+        data = self._get(
+            SEARCH_URL,
+            {
+                "noticeid": notice_id,
+                "postedFrom": _mmddyyyy(today - timedelta(days=364)),
+                "postedTo": _mmddyyyy(today),
+                "limit": 1,
+            },
+        ).json().get("opportunitiesData", [])
+        if not data:
+            raise KeyError(f"No opportunity with noticeId {notice_id}")
+        self._remember(data[0])
+        return data[0]
+
+    # ---------- documents ----------
+    def get_documents(self, notice_id: str) -> list[Document]:
+        """Description + every attachment, as paragraph-addressable documents."""
+        opp = self.get_opportunity(notice_id)
+        docs: list[Document] = []
+
+        desc = opp.get("description_text")
+        if desc is None and str(opp.get("description", "")).startswith("http"):
+            desc = self._fetch_description(notice_id, opp["description"])
+        if desc:
+            docs.append(to_document("desc", "Notice description", desc))
+
+        folder = self._attachment_dir(notice_id)
+        if not any(folder.glob("*")) and opp.get("resourceLinks"):
+            self._download_attachments(opp["resourceLinks"], folder)
+        for i, f in enumerate(sorted(p for p in folder.glob("*") if p.is_file()), 1):
+            doc_id = re.sub(r"[^a-z0-9]+", "-", f.stem.lower()).strip("-")[:24] or f"att{i}"
+            docs.append(to_document(doc_id, f.name, extract_text(f.name, f.read_bytes())))
+        return docs
+
+    def _attachment_dir(self, notice_id: str) -> Path:
+        fixture = self.fixtures / "attachments" / notice_id
+        if fixture.exists():
+            return fixture
+        d = settings.cache_dir / "sam" / "attachments" / notice_id
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _fetch_description(self, notice_id: str, url: str) -> str:
+        key = f"desc-{notice_id}"
+        hit = self.cache.get(key)
+        if hit is None:
+            resp = self._get(url)
+            try:
+                hit = resp.json().get("description", "")
+            except json.JSONDecodeError:
+                hit = resp.text
+            self.cache.put(key, hit)
+        from triage.data.documents import html_to_text
+
+        return html_to_text(hit)
+
+    def _download_attachments(self, links: list[str], folder: Path) -> None:
+        for i, link in enumerate(links, 1):
+            resp = self._get(link)
+            disp = resp.headers.get("content-disposition", "")
+            m = re.search(r'filename="?([^";]+)', disp)
+            name = m.group(1) if m else f"attachment-{i}.pdf"
+            (folder / name).write_bytes(resp.content)
+
+
+def deadline_days(opp: dict[str, Any]) -> int | None:
+    raw = opp.get("responseDeadLine")
+    if not raw:
+        return None
+    try:
+        return (datetime.fromisoformat(str(raw)).date() - date.today()).days
+    except ValueError:
+        return None

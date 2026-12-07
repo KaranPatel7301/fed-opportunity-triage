@@ -1,0 +1,33 @@
+"""Requirements extractor: solicitation documents in, typed requirements out."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from triage.config import settings
+from triage.llm import LLM
+from triage.schemas import RequirementsExtraction
+
+SYSTEM = """You read federal solicitation documents (notice text, PWS/SOW, instructions) for a
+government contractor's capture team and extract what the government is actually asking for.
+
+Rules:
+- Use only the documents provided. If something is not stated, use "none" or null. Never guess.
+- Every requirement cites at least one paragraph id exactly as shown (like "pws#p7") with a short
+  quote copied word for word from that paragraph. Do not paraphrase inside quotes.
+- Capture hard constraints separately and precisely: set-aside, NAICS, facility clearance,
+  personnel clearance or investigation tier, hosting or compliance level, deadlines.
+- Keep requirement text to one plain sentence each. Merge duplicates.
+- List genuine ambiguities a capture manager would want to ask the contracting officer about."""
+
+
+async def extract(llm: LLM, opportunity: dict[str, Any], documents: str) -> RequirementsExtraction:
+    user = (
+        "Opportunity metadata from SAM.gov:\n"
+        f"{json.dumps(opportunity, indent=2)}\n\n"
+        "Documents:\n"
+        f"{documents}\n\n"
+        "Extract the requirements and submit."
+    )
+    return await llm.structured("extractor", settings.fast_model, SYSTEM, user, RequirementsExtraction)
