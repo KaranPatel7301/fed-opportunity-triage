@@ -1,0 +1,2 @@
+{"notice_id": "DEMO-0001", "recommendation": "bid", "set_aside": "small business", "naics": "541512", "facility_clearance_required": false, "hosting_compliance": "fedramp high", "note": "synthetic fixture"}
+{"notice_id": "DEMO-0002", "recommendation": "no_bid", "set_aside": "8(a)", "naics": "238210", "facility_clearance_required": true, "hosting_compliance": null, "note": "synthetic fixture"}

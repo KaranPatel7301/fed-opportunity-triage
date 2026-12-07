@@ -100,6 +100,42 @@ def memo(bad: bool) -> dict[str, Any]:
     }
 
 
+REQUIREMENTS_2 = {
+    "scope_summary": "Army wants structured cabling and fiber installed in a SCIF at Redstone Arsenal.",
+    "set_aside": "8(a) Set-Aside", "naics": "238210",
+    "facility_clearance": "TOP SECRET facility clearance", "personnel_clearance": "TS/SCI",
+    "hosting_compliance": None, "period_of_performance": "120 calendar days",
+    "response_deadline": "2026-12-22", "evaluation_basis": None,
+    "requirements": [
+        {"id": "R1", "category": "security", "text": "TOP SECRET facility clearance at award.",
+         "citations": [c("sow#p3", "The Contractor shall possess a TOP SECRET Facility Clearance (FCL) at the time of award")]},
+        {"id": "R2", "category": "technical", "text": "Install Cat 6A copper and single-mode fiber in a SCIF.",
+         "citations": [c("sow#p2", "install Category 6A copper cabling, single-mode fiber backbone")]},
+    ],
+    "ambiguities": [],
+}
+INTEL_2 = {"likely_incumbents": [], "comparable_award_low_usd": None, "comparable_award_high_usd": None,
+           "searches_run": ["Army + 238210"], "notes": "Not relevant to our capabilities."}
+FIT_2 = {
+    "gates": [
+        {"gate": "eligibility", "status": "fail", "reasoning": "8(a) set-aside; company is not 8(a)"},
+        {"gate": "naics", "status": "fail", "reasoning": "Not registered under 238210"},
+        {"gate": "clearance", "status": "fail", "reasoning": "Needs TS FCL", "requirement_ids": ["R1"]},
+        {"gate": "timeline", "status": "pass", "reasoning": "15 days"},
+    ],
+    "dimensions": [{"dimension": "technical_match", "score": 2, "max_score": 40, "reasoning": "Cabling is outside scope"}],
+    "total_score": 2, "recommendation": "no_bid", "gaps": ["8(a)", "FCL", "cabling"], "teaming_suggestions": [],
+}
+MEMO_2 = {
+    "headline": "No bid: 8(a) set-aside and a TOP SECRET facility clearance we don't have.",
+    "recommendation": "no_bid", "score": 2,
+    "sections": [{"title": "Hard constraints", "claims": [
+        {"text": "A TS facility clearance is required at award.", "kind": "fact",
+         "citations": [c("sow#p3", "TOP SECRET Facility Clearance (FCL) at the time of award")]}]}],
+    "open_questions": [],
+}
+
+
 class FakeMessages:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -108,6 +144,13 @@ class FakeMessages:
     async def create(self, **kw: Any) -> SimpleNamespace:
         self.calls.append(kw)
         schema = kw["tools"][-1]["input_schema"]["title"]
+        first_msg = str(kw["messages"][0]["content"])
+        second = "DEMO-0002" in first_msg or "238210" in first_msg
+        if second and schema in {"RequirementsExtraction", "FitAssessment", "BidMemo"}:
+            data = {"RequirementsExtraction": REQUIREMENTS_2, "FitAssessment": FIT_2, "BidMemo": MEMO_2}[schema]
+            return _resp(_block("submit", data))
+        if second and schema == "CompetitiveIntel":
+            return _resp(_block("submit", INTEL_2))
         if schema == "RequirementsExtraction":
             return _resp(_block("submit", REQUIREMENTS))
         if schema == "CompetitiveIntel":

@@ -26,7 +26,7 @@ Source: invite from Aditi Joyce (Accenture Federal Services), received 12/7/2026
 **Part 2, 30 min: deep dive.** Be ready for:
 - [ ] Why these agent boundaries (and what you'd merge or split)
 - [ ] How hallucinations are caught (grounding check, fail closed) and what it misses
-- [ ] Eval results on a labeled set (`evals/`)
+- [ ] Eval results on a labeled set (`evals/run_evals.py`: recommendation agreement, constraint extraction, citation verification, latency, tokens)
 - [ ] Cost and latency per run, from the trace
 - [ ] Federal deployment: data that can't leave the boundary, FedRAMP-authorized model hosting, audit logs, human approval
 - [ ] SAM.gov quota (10 requests/day on a personal key with no role) and how caching handles it
@@ -38,7 +38,7 @@ Source: invite from Aditi Joyce (Accenture Federal Services), received 12/7/2026
 - [ ] Get a SAM.gov public API key (sam.gov > Account Details). Check your daily limit on day one.
 - [ ] Add `ANTHROPIC_API_KEY` and `SAM_API_KEY` to `.env`, run `TRIAGE_MODE=live triage scan --naics 541512`
 - [ ] Cache 10 to 15 real opportunities, then switch back to offline mode for the demo
-- [ ] Hand-label those opportunities (bid / bid_with_teaming / no_bid) and run the eval
+- [ ] Hand-label those opportunities in `evals/labels.jsonl` and run `python evals/run_evals.py` (harness done; `--fake` checks it without an API key)
 - [ ] Architecture diagram and 2 to 3 slides
 - [ ] Rehearse the 15 minutes twice, out loud, with a timer
 - [ ] Push final code, email Aditi
