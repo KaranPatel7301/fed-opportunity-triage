@@ -1,52 +1,71 @@
 # Architecture
 
+Built like a reconciliation pipeline: code owns everything structured data can answer, the
+model only reads free text and makes judgment calls, and every disagreement or failed check is
+logged as a break.
+
 ```mermaid
 flowchart LR
-  subgraph Client["Orchestrator (MCP client)"]
-    S[Screener<br/>Sonnet] --> O{per opportunity}
-    O --> E[Extractor<br/>Sonnet, structured]
-    O --> I[Intel agent<br/>Sonnet, tool loop]
-    E --> G1[Grounding check<br/>code]
-    E --> F[Fit scorer<br/>Sonnet + skill]
-    I --> F
-    F --> W[Memo writer<br/>Opus]
-    W --> G2[Grounding check<br/>code]
-    G2 -- issues --> W
-    G2 --> M[Cited memo]
+  subgraph O["Orchestrator (MCP client)"]
+    I[1 Ingest<br/>code] --> N[2 Normalize<br/>code]
+    N --> E[3 Extract<br/>model]
+    E --> R[4 Reconcile<br/>code]
+    R --> EN[5 Enrich<br/>code + model]
+    EN --> S[6 Score<br/>code + model]
+    S --> W[7 Write<br/>model]
+    W --> V[8 Verify<br/>code]
+    V -- unverified claims, once --> W
   end
-  subgraph Server["MCP server: fed-contracting-data"]
-    T1[search_opportunities]
-    T2[get_opportunity]
-    T3[read_document]
-    T4[search_awards]
-    R1[(capability profile resource)]
+  subgraph M["MCP server: fed-contracting-data"]
+    T1[search_opportunities] & T2[get_opportunity] & T3[read_document] & T4[search_awards]
   end
-  Client <-- stdio --> Server
-  T1 & T2 & T3 --> SAM[(SAM.gov API)]
-  T4 --> USA[(USAspending API)]
-  SAM & USA -.-> C[(disk cache + fixtures)]
+  O <-- stdio --> M
+  T1 & T2 & T3 --> SAM[(SAM.gov)]
+  T4 --> USA[(USAspending)]
 ```
 
-## One run, step by step (DEMO-0001)
+## Stages
 
-1. `get_opportunity` returns metadata and the document list (`desc`, `pws`).
-2. `read_document` returns each document as numbered paragraphs, e.g. `[pws#p5] 3.2 Automated Reconciliation...`.
-3. Extractor and intel start together (`asyncio.gather`):
-   - Extractor makes one structured call and returns `RequirementsExtraction`, where every requirement carries `{paragraph_id, quote}`.
-   - Intel calls `search_awards(agency=VA, naics=541512)` on its own, reads the rows, maybe searches again, then submits `CompetitiveIntel` with exact award ids.
-4. A code check confirms each requirement quote appears in its paragraph.
-5. The fit scorer loads `skills/capability-fit` as its system prompt and returns gates and dimension scores. `enforce_rubric` recomputes the total and the recommendation in code.
-6. The writer (Opus) drafts the memo. The code check verifies every citation and every award id against what USAspending actually returned. Failures go back to the writer once. Whatever still fails is removed and listed (fail closed).
-7. The orchestrator writes the scorer's recommendation onto the memo, so the writer can't overrule the rubric.
+| # | Stage | Who | Input | Output | Checks |
+|---|---|---|---|---|---|
+| 1 | Ingest | code | notice id | metadata, paragraphs `[pws#p5]` | input hash for the audit record |
+| 2 | Normalize | code | SAM.gov metadata | `Facts` (system of record) | set-aside code mapped to a category |
+| 3 | Extract | model (Sonnet) | documents | `RequirementsExtraction` | strict JSON schema, enums for levels |
+| 4 | Reconcile | code | extraction + Facts | cleaned requirements, breaks | every quote must exist in its paragraph; set-aside, NAICS, deadline compared with Facts |
+| 5 | Enrich | code + model (Sonnet) | baseline award search + intel agent | `VerifiedIntel` | unknown award ids dropped; totals, range, median computed from raw rows |
+| 6 | Score | code + model (Sonnet) | requirements, intel, profile | `Decision` | gates, compliance, scale in code; 3 model scores clamped; total and recommendation in code |
+| 7 | Write | model (Opus) | everything above | `Narrative` | can't change the decision; tables rendered by code |
+| 8 | Verify | code | narrative | final narrative | quotes and award ids checked; one revision; fail closed |
+
+## What code decides vs what the model decides
+
+| Code (deterministic) | Model (bounded) |
+|---|---|
+| Set-aside, NAICS, deadline, days left | Reading requirements out of the PWS |
+| Eligibility, NAICS, clearance, timeline gates | Which extra award searches to run, which awards are the same work |
+| Compliance readiness (hosting level vs experience) | Technical match (0 to 40) |
+| Scale and value (median comparable vs comfort limit) | Past performance (0 to 25) |
+| All dollar figures | Competitive position (0 to 10) |
+| Total, cap, recommendation | Narrative wording |
+| Whether every citation and award id is real | |
+
+## Determinism and audit
+
+- **Replay cache**: each model call is keyed on prompt version + agent + model + full input.
+  Same inputs replay the saved output with no API call, so reruns are identical. "Fresh run" in
+  the UI, `TRIAGE_LLM_CACHE=0`, or `--fresh` in evals forces a new call.
+- **Audit record** on every run: input hash, prompt version, model per stage, cache hits, number of
+  decisions made by code vs model, every break. Saved under `runs/`.
+- **Data cache**: SAM.gov personal keys are limited (10 requests a day without a role), so every
+  SAM.gov and USAspending response is cached to disk and reused.
 
 ## Design choices worth defending
 
 | Choice | Why | Tradeoff |
 |---|---|---|
-| Data behind an MCP server | Agents don't know where data lives. Swap SAM.gov for an agency's internal system by swapping the server. Also works in Claude Desktop as is. | One more process and hop |
-| Deterministic fetch, agentic search | Fetching a known notice needs no judgment; finding an incumbent does | Less "agentic" on paper, more predictable |
-| Forced `submit` tool with Pydantic schemas | Every handoff is validated; one automatic retry with the validation error | Schema design matters a lot |
-| Code-based grounding instead of an LLM judge | Deterministic, free, explainable; catches fabricated quotes and award ids | Can't catch a real quote used to support a wrong conclusion |
-| Sonnet for extraction, Opus for the memo | Most tokens are in extraction and tool loops; only the synthesis needs the stronger model | Two models to evaluate |
-| Rubric hard rules in code | Gates and thresholds are policy, not model judgment | Rubric changes need a code change |
-| Cache + fixtures first | SAM.gov personal keys are capped at 10 requests/day; demo can't depend on the network | Cached data goes stale |
+| Data behind an MCP server | Agents don't know where data lives; swap the server for an internal system. Works in Claude Desktop as is. | One more process |
+| SAM.gov metadata as system of record | Structured fields beat a model's reading of the same fact | Metadata can lag an amendment; that's why mismatches go to `needs_review` |
+| Baseline award search in code | Every run has the same floor of evidence, even if the agent searches poorly | One extra API call |
+| Structured outputs + Pydantic | Every handoff validated; one retry with the error | Schema design matters |
+| Code-based grounding, not an LLM judge | Deterministic, free, explainable | Can't tell if a real quote supports a wrong conclusion |
+| Sonnet for volume, Opus for writing | Most tokens are extraction and tool loops | Two models to evaluate |

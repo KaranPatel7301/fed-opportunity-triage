@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 
 from triage import orchestrator
+from triage.llm import LLM
 from triage.trace import Trace
 
 app = FastAPI(title="Federal Opportunity Triage")
@@ -29,8 +30,13 @@ async def opportunities(keywords: str | None = None):
     return [json.loads(c.text) for c in result.content if getattr(c, "text", None)]
 
 
+@app.get("/api/stages")
+def stages():
+    return [{"name": n, "by": by} for n, by in orchestrator.STAGES]
+
+
 @app.post("/api/runs/{notice_id}")
-async def start(notice_id: str):
+async def start(notice_id: str, fresh: bool = False):
     run_id = orchestrator.new_run_id()
     trace = Trace(run_id)
     queue: asyncio.Queue = asyncio.Queue()
@@ -40,7 +46,7 @@ async def start(notice_id: str):
     async def go():
         try:
             async with orchestrator.connect() as client:
-                result = await orchestrator.triage_one(notice_id, client, trace)
+                result = await orchestrator.triage_one(notice_id, client, trace, LLM(trace, cache=not fresh))
             orchestrator.save(result)
             _runs[run_id]["result"] = json.loads(result.model_dump_json())
             _runs[run_id]["result"]["markdown"] = orchestrator.render_markdown(result)

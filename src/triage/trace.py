@@ -31,6 +31,10 @@ class Trace:
         for q in self.subscribers:
             q.put_nowait(event)
 
+    def stage(self, name: str, status: str, summary: str = "", **data: Any) -> None:
+        """Pipeline stage boundary; the UI builds its stage list from these."""
+        self.emit(name, "stage", status=status, summary=summary or status, **data)
+
     def add_usage(self, model: str, usage: Any) -> None:
         u = self.usage[model]
         u["input"] += getattr(usage, "input_tokens", 0) or 0

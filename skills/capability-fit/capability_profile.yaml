@@ -1,7 +1,10 @@
 # Fictional bidder used for the demo. Swap in a real company's profile.
 company: Meridian Data Works LLC
 size_status: small business
-socioeconomic_certifications: []     # not 8(a), not SDVOSB, not WOSB, not HUBZone
+# read by the rules engine (src/triage/rules.py)
+certifications: [small_business]    # not 8(a), not SDVOSB, not WOSB, not HUBZone
+max_personnel_clearance: secret      # none | public_trust | secret | top_secret | ts_sci
+hosting_experience: fedramp_moderate # highest authorization level actually delivered
 naics_registered: ["541511", "541512", "541519", "518210"]
 facility_clearance: none
 cleared_staff: { tier2_public_trust: 14, secret: 2, top_secret: 0 }

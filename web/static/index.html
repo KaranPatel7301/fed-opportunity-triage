@@ -5,67 +5,136 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Federal Opportunity Triage</title>
 <style>
-  :root { --bg:#f6f7f9; --panel:#fff; --ink:#16202c; --muted:#66707d; --line:#e3e6ea;
-          --orch:#4b5563; --extractor:#2563eb; --intel:#7c3aed; --fit:#0f766e; --writer:#b45309; --grounding:#be123c; --screener:#4338ca; }
+  :root {
+    --bg:#f5f6f8; --panel:#ffffff; --ink:#14213d; --soft:#5b6576; --faint:#8a93a3; --line:#e4e7ec;
+    --code:#0f766e; --code-bg:#e6f4f1; --model:#6d28d9; --model-bg:#f1ebfd; --both-bg:#eef1f6;
+    --pass:#15803d; --fail:#b91c1c; --unknown:#a16207; --accent:#c2502f;
+  }
   * { box-sizing:border-box; }
-  body { margin:0; font:14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; color:var(--ink); background:var(--bg); }
-  header { padding:14px 20px; border-bottom:1px solid var(--line); background:var(--panel); display:flex; gap:12px; align-items:baseline; }
-  header h1 { font-size:16px; margin:0; } header span { color:var(--muted); }
-  main { display:grid; grid-template-columns: 300px 1fr 1.25fr; gap:14px; padding:14px; height:calc(100vh - 52px); }
-  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; overflow:auto; padding:12px; }
-  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 10px; }
-  .opp { padding:10px; border:1px solid var(--line); border-radius:6px; margin-bottom:8px; cursor:pointer; }
-  .opp:hover, .opp.active { border-color:var(--extractor); }
-  .opp .t { font-weight:600; } .opp .m { color:var(--muted); font-size:12px; }
-  input { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:6px; margin-bottom:10px; }
-  .ev { display:grid; grid-template-columns:52px 92px 1fr; gap:8px; padding:4px 0; border-bottom:1px dashed var(--line); font-size:12.5px; }
-  .ev .ts { color:var(--muted); font-variant-numeric:tabular-nums; }
-  .ev .ag { font-weight:600; }
-  .stats { display:flex; gap:16px; margin-bottom:10px; color:var(--muted); font-size:12px; }
-  .badge { display:inline-block; padding:3px 9px; border-radius:99px; font-weight:700; font-size:12px; color:#fff; }
-  .bid { background:#15803d; } .bid_with_teaming { background:#b45309; } .no_bid { background:#b91c1c; }
-  .memo h3 { margin:16px 0 6px; font-size:14px; }
-  .memo li { margin:4px 0; }
-  .cite { font-size:11px; padding:1px 5px; border-radius:4px; background:#eef2ff; color:#3730a3; cursor:help; margin-left:3px; position:relative; }
-  .cite.award { background:#f5f3ff; color:#6d28d9; }
-  .judg { color:var(--muted); font-style:italic; }
-  .gates span { margin-right:8px; font-size:12px; }
-  #tip { position:fixed; max-width:420px; background:#111827; color:#f9fafb; padding:8px 10px; border-radius:6px; font-size:12px; display:none; pointer-events:none; z-index:9; }
-  .empty { color:var(--muted); }
+  body { margin:0; font:14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; color:var(--ink); background:var(--bg); }
+  header { padding:12px 20px; background:var(--panel); border-bottom:1px solid var(--line); display:flex; align-items:center; gap:14px; }
+  header h1 { font-size:15px; margin:0; }
+  header .tag { color:var(--soft); font-size:13px; }
+  header .legend { margin-left:auto; display:flex; gap:10px; font-size:12px; color:var(--soft); align-items:center; }
+  main { display:grid; grid-template-columns:260px 380px 1fr; gap:12px; padding:12px; height:calc(100vh - 50px); }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:auto; }
+  .ph { position:sticky; top:0; background:var(--panel); padding:12px 14px 8px; border-bottom:1px solid var(--line); z-index:1; }
+  .ph h2 { margin:0; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--soft); }
+  .pb { padding:12px 14px; }
+  .pill { display:inline-block; font-size:11px; font-weight:600; padding:1px 7px; border-radius:99px; white-space:nowrap; }
+  .pill.code { color:var(--code); background:var(--code-bg); }
+  .pill.model { color:var(--model); background:var(--model-bg); }
+  .pill.both { color:var(--soft); background:var(--both-bg); }
+  input[type=text] { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  label.fresh { display:flex; gap:6px; align-items:center; font-size:12px; color:var(--soft); margin-top:8px; }
+  .opp { padding:10px; border:1px solid var(--line); border-radius:8px; margin-bottom:8px; cursor:pointer; }
+  .opp:hover { border-color:#b8c0cc; } .opp.active { border-color:var(--ink); box-shadow:0 0 0 1px var(--ink) inset; }
+  .opp .t { font-weight:600; font-size:13px; line-height:1.35; }
+  .opp .m { color:var(--soft); font-size:12px; margin-top:4px; }
+  .stats { display:flex; gap:14px; font-size:12px; color:var(--soft); margin-top:6px; min-height:18px; }
+  .stage { display:grid; grid-template-columns:22px 1fr auto; gap:10px; padding:10px 0; border-bottom:1px solid var(--line); }
+  .stage:last-child { border-bottom:none; }
+  .dot { width:22px; height:22px; border-radius:50%; border:2px solid var(--line); display:grid; place-items:center; font-size:11px; font-weight:700; color:var(--faint); }
+  .stage.running .dot { border-color:var(--accent); color:var(--accent); animation:pulse 1s infinite alternate; }
+  .stage.done .dot { border-color:var(--pass); background:var(--pass); color:#fff; }
+  @keyframes pulse { to { opacity:.45; } }
+  .stage .n { font-weight:600; text-transform:capitalize; }
+  .stage .n .pill { text-transform:none; margin-left:4px; }
+  .stage .s { color:var(--soft); font-size:12.5px; }
+  .stage .tm { font-size:12px; color:var(--faint); font-variant-numeric:tabular-nums; }
+  details.raw { margin-top:12px; font-size:12px; }
+  details.raw summary { cursor:pointer; color:var(--soft); }
+  .ev { display:grid; grid-template-columns:44px 74px 1fr; gap:6px; padding:3px 0; border-bottom:1px dashed var(--line); color:var(--soft); }
+  .ev b { color:var(--ink); font-weight:600; }
+  .verdict { display:flex; gap:16px; align-items:center; padding:14px; border:1px solid var(--line); border-radius:10px; }
+  .rec { font-size:13px; font-weight:800; letter-spacing:.04em; padding:6px 12px; border-radius:8px; color:#fff; white-space:nowrap; }
+  .rec.bid { background:var(--pass); } .rec.bid_with_teaming { background:#b45309; } .rec.no_bid { background:var(--fail); }
+  .score { font-size:28px; font-weight:800; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .score small { font-size:13px; color:var(--soft); font-weight:600; }
+  .headline { font-size:14.5px; font-weight:600; margin:0; }
+  .bar { display:flex; height:8px; border-radius:99px; overflow:hidden; background:var(--line); margin-top:8px; }
+  .bar span { display:block; height:100%; border-right:2px solid #fff; }
+  .bar .code { background:var(--code); } .bar .model { background:var(--model); }
+  h3 { font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--soft); margin:22px 0 8px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th { text-align:left; font-size:11px; color:var(--faint); font-weight:600; text-transform:uppercase; letter-spacing:.05em; padding:6px 8px; border-bottom:1px solid var(--line); }
+  td { padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  td.num { font-variant-numeric:tabular-nums; white-space:nowrap; font-weight:600; }
+  .st { font-weight:700; white-space:nowrap; } .st.pass { color:var(--pass); } .st.fail { color:var(--fail); } .st.unknown { color:var(--unknown); }
+  tr.total td { font-weight:800; border-bottom:none; }
+  .why { color:var(--soft); }
+  ul.claims { margin:0; padding-left:18px; } ul.claims li { margin:5px 0; }
+  .judg { color:var(--soft); }
+  .judg::before { content:"Judgment · "; font-size:11px; font-weight:600; color:var(--model); }
+  sup.c { font-size:10.5px; color:#3730a3; background:#eef2ff; border-radius:4px; padding:0 4px; margin-left:2px; cursor:help; }
+  sup.c.a { color:#6d28d9; background:#f5f3ff; }
+  .breaks td:first-child { white-space:nowrap; }
+  .res { font-size:11px; font-weight:700; padding:1px 6px; border-radius:4px; white-space:nowrap; }
+  .res.removed { background:#fde8e8; color:var(--fail); } .res.auto_corrected { background:#fef3c7; color:#92400e; } .res.needs_review { background:#e0e7ff; color:#3730a3; }
+  .audit { margin-top:22px; padding-top:10px; border-top:1px solid var(--line); color:var(--faint); font-size:12px; }
+  .empty { color:var(--faint); }
+  #tip { position:fixed; max-width:440px; background:#111827; color:#f9fafb; padding:8px 10px; border-radius:6px; font-size:12px; display:none; pointer-events:none; z-index:9; }
+  .cols { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
 </style>
 </head>
 <body>
-<header><h1>Federal Opportunity Triage</h1><span>SAM.gov + USAspending via MCP · multi-agent · cited bid/no-bid briefs</span></header>
+<header>
+  <h1>Federal Opportunity Triage</h1>
+  <span class="tag">SAM.gov + USAspending over MCP · cited bid/no-bid briefs</span>
+  <span class="legend"><span class="pill code">code</span> deterministic <span class="pill model">model</span> Claude</span>
+</header>
 <main>
   <section>
-    <h2>Opportunities</h2>
-    <input id="q" placeholder="Filter by title keywords, press Enter">
-    <div id="opps" class="empty">Loading...</div>
+    <div class="ph"><h2>Opportunities</h2></div>
+    <div class="pb">
+      <input type="text" id="q" placeholder="Filter by title, press Enter">
+      <label class="fresh"><input type="checkbox" id="fresh"> Fresh run (skip replay cache)</label>
+      <div id="opps" class="empty" style="margin-top:12px">Loading…</div>
+    </div>
   </section>
   <section>
-    <h2>Agent trace</h2>
-    <div class="stats" id="stats"></div>
-    <div id="trace" class="empty">Pick an opportunity to run triage.</div>
+    <div class="ph"><h2>Pipeline</h2><div class="stats" id="stats"></div></div>
+    <div class="pb">
+      <div id="stages"></div>
+      <details class="raw"><summary>Raw trace</summary><div id="raw"></div></details>
+    </div>
   </section>
-  <section class="memo">
-    <h2>Brief</h2>
-    <div id="memo" class="empty">The cited memo appears here.</div>
+  <section>
+    <div class="ph"><h2>Brief</h2></div>
+    <div class="pb" id="brief"><span class="empty">Pick an opportunity to run triage.</span></div>
   </section>
 </main>
 <div id="tip"></div>
 <script>
-const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-let paragraphs = {}, awards = {};
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const byPill = by => by === "code" ? '<span class="pill code">code</span>' : by === "model" ? '<span class="pill model">model</span>' : '<span class="pill both">code + model</span>';
+const money = v => v == null ? "n/a" : "$" + Math.round(v).toLocaleString();
+let STAGES = [];
+
+async function init() {
+  STAGES = await (await fetch("/api/stages")).json();
+  drawStages({});
+  loadOpps();
+}
+
+function drawStages(state) {
+  $("stages").innerHTML = STAGES.map((s, i) => {
+    const st = state[s.name] || {};
+    return `<div class="stage ${st.status || ""}">
+      <div class="dot">${st.status === "done" ? "✓" : i + 1}</div>
+      <div><div class="n">${s.name} ${byPill(s.by)}</div><div class="s">${esc(st.summary || "")}</div></div>
+      <div class="tm">${st.t != null ? st.t.toFixed(1) + "s" : ""}</div></div>`;
+  }).join("");
+}
 
 async function loadOpps(keywords) {
-  const url = "/api/opportunities" + (keywords ? "?keywords=" + encodeURIComponent(keywords) : "");
-  const list = await (await fetch(url)).json();
+  const list = await (await fetch("/api/opportunities" + (keywords ? "?keywords=" + encodeURIComponent(keywords) : ""))).json();
   $("opps").className = "";
   $("opps").innerHTML = list.length ? list.map(o => `
     <div class="opp" data-id="${esc(o.noticeId)}">
       <div class="t">${esc(o.title)}</div>
-      <div class="m">${esc(o.noticeId)} · NAICS ${esc(o.naicsCode)} · due ${esc((o.responseDeadLine||"").slice(0,10))}</div>
+      <div class="m">${esc(o.noticeId)} · NAICS ${esc(o.naicsCode)} · due ${esc((o.responseDeadLine || "").slice(0, 10))}</div>
       <div class="m">${esc(o.setAside || "No set-aside")}</div>
     </div>`).join("") : '<div class="empty">No matches.</div>';
   document.querySelectorAll(".opp").forEach(el => el.onclick = () => run(el.dataset.id, el));
@@ -74,53 +143,85 @@ async function loadOpps(keywords) {
 async function run(id, el) {
   document.querySelectorAll(".opp").forEach(e => e.classList.remove("active"));
   el.classList.add("active");
-  $("trace").className = ""; $("trace").innerHTML = ""; $("memo").innerHTML = '<span class="empty">Running...</span>';
-  const { run_id } = await (await fetch(`/api/runs/${id}`, { method: "POST" })).json();
+  const state = {}; drawStages(state); $("raw").innerHTML = "";
+  $("brief").innerHTML = '<span class="empty">Running…</span>';
+  const { run_id } = await (await fetch(`/api/runs/${id}?fresh=${$("fresh").checked}`, { method: "POST" })).json();
   const src = new EventSource(`/api/runs/${run_id}/events`);
-  let calls = 0, tools = 0, tokens = 0;
-  src.onmessage = (m) => {
+  let calls = 0, tools = 0, tokens = 0, hits = 0;
+  src.onmessage = m => {
     const e = JSON.parse(m.data);
     if (e.kind === "llm_call") calls++;
     if (e.kind === "tool_call") tools++;
+    if (e.kind === "cache_hit") hits++;
     if (e.kind === "llm_done") tokens += (e.input_tokens || 0) + (e.output_tokens || 0);
-    $("stats").innerHTML = `<span>${e.t}s</span><span>${calls} LLM calls</span><span>${tools} MCP tool calls</span><span>${tokens.toLocaleString()} tokens</span>`;
-    if (["llm_done", "tool_result"].includes(e.kind)) return;
-    const color = `var(--${e.agent === "orchestrator" ? "orch" : e.agent})`;
-    $("trace").insertAdjacentHTML("beforeend",
-      `<div class="ev"><span class="ts">${e.t.toFixed(1)}s</span><span class="ag" style="color:${color}">${esc(e.agent)}</span><span>${esc(e.summary || e.kind)}</span></div>`);
-    $("trace").parentElement.scrollTop = 1e9;
+    if (e.kind === "stage") {
+      state[e.agent] = { status: e.status === "start" ? "running" : "done", summary: e.status === "start" ? "running…" : e.summary, t: e.status === "done" ? e.t : null };
+      drawStages(state);
+    }
+    $("stats").innerHTML = `<span>${e.t.toFixed(1)}s</span><span>${calls} model calls</span><span>${tools} MCP calls</span><span>${tokens.toLocaleString()} tokens</span>${hits ? `<span>${hits} replayed</span>` : ""}`;
+    if (!["stage", "llm_done", "tool_result"].includes(e.kind))
+      $("raw").insertAdjacentHTML("beforeend", `<div class="ev"><span>${e.t.toFixed(1)}s</span><b>${esc(e.agent)}</b><span>${esc(e.summary || e.kind)}</span></div>`);
   };
-  src.addEventListener("end", async () => { src.close(); showResult(await (await fetch(`/api/runs/${run_id}`)).json()); });
+  src.addEventListener("end", async () => { src.close(); showBrief(await (await fetch(`/api/runs/${run_id}`)).json()); });
 }
 
-function showResult({ result, error }) {
-  if (error) { $("memo").innerHTML = `<div style="color:#b91c1c">${esc(error)}</div>`; return; }
-  paragraphs = {};
-  result.requirements.requirements.forEach(r => r.citations.forEach(c => paragraphs[c.paragraph_id] = c.quote));
-  awards = {}; result.intel.likely_incumbents.forEach(i => i.award_ids.forEach(a => awards[a] = `${i.name}: $${i.total_value_usd.toLocaleString()} (${i.relevance})`));
-  const m = result.memo, g = result.memo_grounding, f = result.fit;
-  const gates = f.gates.map(x => `<span>${x.status === "pass" ? "✓" : x.status === "fail" ? "✗" : "?"} ${esc(x.gate)}</span>`).join("");
-  const sections = m.sections.map(s => `<h3>${esc(s.title)}</h3><ul>${s.claims.map(c => {
+function showBrief({ result: r, error }) {
+  if (error) { $("brief").innerHTML = `<div style="color:var(--fail)">${esc(error)}</div>`; return; }
+  const d = r.decision, n = r.narrative, f = r.facts;
+  let k = 0;
+  const cite = c => {
     const seen = new Set();
-    const cites = c.citations.filter(x => !seen.has(x.paragraph_id + x.quote) && seen.add(x.paragraph_id + x.quote)).map(x => `<span class="cite" data-tip="${esc(x.paragraph_id + ': “' + x.quote + '”')}">${esc(x.paragraph_id)}</span>`).join("");
-    const aw = c.award_ids.map(a => `<span class="cite award" data-tip="${esc(awards[a] || a)}">${esc(a)}</span>`).join("");
-    return `<li class="${c.kind === "judgment" ? "judg" : ""}">${esc(c.text)}${cites}${aw}</li>`;
-  }).join("")}</ul>`).join("");
-  $("memo").innerHTML = `
-    <div><span class="badge ${m.recommendation}">${m.recommendation.replace(/_/g, " ").toUpperCase()} · ${m.score}/100</span></div>
-    <p><strong>${esc(m.headline)}</strong></p>
-    <div class="gates">${gates}</div>
-    ${sections}
-    ${m.open_questions.length ? `<h3>Open questions</h3><ul>${m.open_questions.map(q => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}
-    <p class="empty">Grounding: ${g.passed}/${g.checked} claims verified · ${result.revisions} revision(s) · ${g.removed_claims.length} removed · ${result.elapsed_s}s</p>`;
-  document.querySelectorAll(".cite").forEach(el => {
-    el.onmousemove = (ev) => { const t = $("tip"); t.textContent = el.dataset.tip; t.style.display = "block"; t.style.left = ev.clientX + 12 + "px"; t.style.top = ev.clientY + 12 + "px"; };
+    const p = c.citations.filter(x => !seen.has(x.paragraph_id) && seen.add(x.paragraph_id))
+      .map(x => `<sup class="c" data-tip="${esc(x.paragraph_id + ": “" + x.quote + "”")}">${++k}</sup>`).join("");
+    const a = c.award_ids.map(id => `<sup class="c a" data-tip="${esc("USAspending award " + id)}">${esc(id.replace(/^DEMO-/, ""))}</sup>`).join("");
+    return p + a;
+  };
+  const claims = list => list.length ? `<ul class="claims">${list.map(c => `<li class="${c.kind === "judgment" ? "judg" : ""}">${esc(c.text)}${cite(c)}</li>`).join("")}</ul>` : '<span class="empty">Nothing verified to show.</span>';
+  const segs = d.lines.map(l => `<span class="${l.decided_by}" style="width:${l.score}%" title="${esc(l.dimension)} ${l.score}/${l.max_score}"></span>`).join("");
+  const gateRows = d.gates.map(g => `<tr><td>Gate: ${esc(g.gate)}</td><td class="st ${g.status}">${g.status === "pass" ? "✓ pass" : g.status === "fail" ? "✗ fail" : "? unknown"}</td><td>${byPill("code")}</td><td class="why">${esc(g.reasoning)}</td></tr>`).join("");
+  const lineRows = d.lines.map(l => `<tr><td>${esc(l.dimension.replace(/_/g, " "))}</td><td class="num">${l.score} / ${l.max_score}</td><td>${byPill(l.decided_by)}</td><td class="why">${esc(l.reasoning)}</td></tr>`).join("");
+  const inc = r.intel.incumbents.map(i => `<tr><td>${esc(i.name)}</td><td>${i.awards.map(a => esc(a.award_id)).join("<br>")}</td><td class="num">${money(i.total_usd)}</td><td class="why">${esc(i.relevance)}</td></tr>`).join("");
+  const brk = r.breaks.map(b => `<tr><td>${esc(b.stage)}</td><td>${esc(b.field)}</td><td class="why">${esc(b.found || "")}</td><td><span class="res ${b.resolution}">${b.resolution.replace(/_/g, " ")}</span></td><td class="why">${esc(b.note)}</td></tr>`).join("");
+  const g = r.narrative_grounding, a = r.audit;
+
+  $("brief").innerHTML = `
+    <div class="verdict">
+      <div class="rec ${d.recommendation}">${d.recommendation.replace(/_/g, " ").toUpperCase()}</div>
+      <div class="score">${d.total}<small> / 100</small></div>
+      <div style="flex:1"><p class="headline">${esc(n.headline)}</p><div class="bar">${segs}</div></div>
+    </div>
+    <div style="font-size:12px;color:var(--soft);margin-top:8px">${esc(f.agency_toptier)} · NAICS ${esc(f.naics)} · set-aside ${esc(f.set_aside_category || "none")} · due ${esc(f.response_deadline)} (${f.days_until_deadline} days)${d.capped ? " · <b style='color:var(--fail)'>capped by a failed gate</b>" : ""}</div>
+
+    <h3>Decision breakdown</h3>
+    <table><tr><th>Check</th><th>Result</th><th>By</th><th>Why</th></tr>${gateRows}${lineRows}
+      <tr class="total"><td>Total</td><td class="num">${d.total} / 100</td><td>${byPill("code")}</td><td class="why">70+ bid · 50 to 69 bid with teaming · any failed gate caps at 20</td></tr></table>
+
+    <h3>Breaks caught by code (${r.breaks.length})</h3>
+    ${r.breaks.length ? `<table class="breaks"><tr><th>Stage</th><th>Field</th><th>Found</th><th>Resolution</th><th>Note</th></tr>${brk}</table>` : '<span class="empty">None. Every citation, award id and extracted field matched its source.</span>'}
+
+    <h3>What they're buying</h3>${claims(n.scope)}
+    <h3>Fit and gaps</h3>${claims(n.fit)}
+    <h3>Competition</h3>${claims(n.competition)}
+    ${inc ? `<table style="margin-top:8px"><tr><th>Incumbent</th><th>Awards</th><th>Total (computed)</th><th>Relevance</th></tr>${inc}</table>
+      <div class="why" style="font-size:12px;margin-top:6px">Comparable awards: ${money(r.intel.comparable_low_usd)} to ${money(r.intel.comparable_high_usd)}, median ${money(r.intel.comparable_median_usd)} across ${r.intel.awards_seen} records · confidence ${esc(r.intel.confidence)}</div>` : ""}
+
+    <div class="cols">
+      <div><h3>Next steps</h3><ul class="claims">${n.next_steps.map(s => `<li>${esc(s)}</li>`).join("")}</ul></div>
+      <div><h3>Questions for the CO</h3><ul class="claims">${n.open_questions.map(s => `<li>${esc(s)}</li>`).join("")}</ul></div>
+    </div>
+
+    <div class="audit">Grounding ${g.passed}/${g.checked} claims verified · ${r.revisions} revision(s) · ${g.removed_claims.length} removed ·
+      ${a.decided_by_code} decisions by code, ${a.decided_by_model} by model · input ${esc(a.input_hash)} · prompts ${esc(a.prompt_version)}
+      ${a.cache_hits.length ? " · replayed: " + esc(a.cache_hits.join(", ")) : ""} · ${r.elapsed_s}s</div>`;
+
+  document.querySelectorAll("sup.c").forEach(el => {
+    el.onmousemove = ev => { const t = $("tip"); t.textContent = el.dataset.tip; t.style.display = "block"; t.style.left = Math.min(ev.clientX + 12, innerWidth - 460) + "px"; t.style.top = ev.clientY + 14 + "px"; };
     el.onmouseleave = () => $("tip").style.display = "none";
   });
 }
 
 $("q").addEventListener("keydown", e => { if (e.key === "Enter") loadOpps(e.target.value); });
-loadOpps();
+init();
 </script>
 </body>
 </html>

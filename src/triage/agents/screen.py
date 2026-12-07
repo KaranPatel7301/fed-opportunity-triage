@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from triage.agents.fit import load_skill
 from triage.config import settings
+from triage.rules import skill_text
 from triage.llm import LLM
 from triage.schemas import ScreenResult
 
@@ -16,7 +16,7 @@ company below, and "skip" if a hard gate obviously fails (wrong set-aside, wrong
 clearances the company lacks, deadline too close) or the work is clearly outside its capabilities.
 When unsure, choose deep_triage. One short reason each.
 
-""" + load_skill()
+""" + skill_text()
 
 
 async def screen(llm: LLM, summaries: list[dict[str, Any]]) -> ScreenResult:

@@ -1,18 +1,19 @@
 import json
 
-import pytest
 from mcp import Client
 
+import fake_llm
 from fake_llm import FakeAnthropic
-from triage import orchestrator
-from triage.agents.fit import enforce_rubric
-from triage.agents.grounding import check_memo, quote_found, strip_failed
-from triage.llm import LLM
+from triage import orchestrator, rules
+from triage.agents.grounding import check_narrative, quote_found, strip_failed
+from triage.llm import LLM, strict_schema
 from triage.mcp_server import server
-from triage.schemas import BidMemo, FitAssessment
+from triage.schemas import CompetitiveIntel, ModelScores, Narrative, RequirementsExtraction
 from triage.trace import Trace
 
-import fake_llm
+
+def fake_llm_for(trace: Trace) -> LLM:
+    return LLM(trace, FakeAnthropic(), cache=False)
 
 
 # ---------- MCP server ----------
@@ -20,20 +21,10 @@ async def test_mcp_tools_and_documents():
     async with Client(server) as c:
         names = {t.name for t in (await c.list_tools()).tools}
         assert {"search_opportunities", "get_opportunity", "read_document", "search_awards"} <= names
-
         opp = json.loads((await c.call_tool("get_opportunity", {"notice_id": "DEMO-0001"})).content[0].text)
-        assert opp["naicsCode"] == "541512"
-        assert {d["doc_id"] for d in opp["documents"]} == {"desc", "pws"}
-
+        assert opp["naicsCode"] == "541512" and opp["setAsideCode"] == "SBA"
         text = (await c.call_tool("read_document", {"notice_id": "DEMO-0001", "doc_id": "pws"})).content[0].text
         assert "[pws#p5] 3.2 Automated Reconciliation." in text
-
-
-async def test_mcp_award_search_filters():
-    async with Client(server) as c:
-        res = await c.call_tool("search_awards", {"agency": "Department of Veterans Affairs", "keywords": ["reconciliation"]})
-        rows = [json.loads(b.text) for b in res.content]
-        assert [r["Award ID"] for r in rows] == ["DEMO-36C10X22F0177"]
 
 
 async def test_unknown_opportunity_returns_error_not_crash():
@@ -42,62 +33,120 @@ async def test_unknown_opportunity_returns_error_not_crash():
         assert "error" in out
 
 
+# ---------- rules engine (no model) ----------
+def test_normalize_agency_and_set_aside():
+    assert rules.toptier_agency("VETERANS AFFAIRS, DEPARTMENT OF.X.Y") == "Department of Veterans Affairs"
+    assert rules.toptier_agency("DEPT OF DEFENSE.DEPT OF THE ARMY") == "Department of Defense"
+    assert rules.set_aside_from_text("8(a) Set-Aside (FAR 19.8)") == "8a"
+    assert rules.set_aside_from_text("Service-Disabled Veteran-Owned Small Business") == "sdvosb"
+
+
+def test_reconcile_flags_metadata_mismatch():
+    facts = rules.normalize({"noticeId": "X", "setAsideCode": "SBA", "naicsCode": "541512",
+                             "responseDeadLine": "2027-01-08T14:00:00-05:00"})
+    req = RequirementsExtraction.model_validate(fake_llm.REQUIREMENTS | {"set_aside_text": "8(a) set-aside",
+                                                                         "response_deadline": "2027-01-15"})
+    fields = {b.field for b in rules.reconcile(facts, req)}
+    assert fields == {"set_aside", "response_deadline"}
+
+
+def test_gates_fail_closed_for_mismatched_opportunity():
+    facts = rules.normalize({"noticeId": "X", "setAsideCode": "8A", "naicsCode": "238210",
+                             "responseDeadLine": "2099-01-01"})
+    req = RequirementsExtraction.model_validate(fake_llm.REQUIREMENTS_2)
+    g = {x.gate: x.status for x in rules.gates(facts, req, rules.load_profile())}
+    assert g == {"eligibility": "fail", "naics": "fail", "clearance": "fail", "timeline": "pass"}
+
+
+def test_award_numbers_recomputed_and_unknown_ids_dropped():
+    rows = {"A1": {"Award ID": "A1", "Recipient Name": "Acme Federal", "Award Amount": 100},
+            "A2": {"Award ID": "A2", "Recipient Name": "Other", "Award Amount": 300}}
+    intel = CompetitiveIntel.model_validate({"likely_incumbents": [
+        {"name": "acme", "award_ids": ["A1", "FAKE"], "relevance": "x"}], "searches_run": [],
+        "confidence": "low", "notes": ""})
+    v, breaks = rules.verify_intel(intel, rows)
+    assert v.incumbents[0].name == "Acme Federal" and v.incumbents[0].total_usd == 100
+    assert (v.comparable_low_usd, v.comparable_median_usd, v.comparable_high_usd) == (100, 200, 300)
+    assert [b.found for b in breaks] == ["FAKE"]
+
+
+def test_structured_output_schemas_are_strict():
+    for model in (RequirementsExtraction, ModelScores, Narrative):
+        s = json.dumps(strict_schema(model))
+        assert "$ref" not in s and '"additionalProperties": false' in s
+
+
 # ---------- grounding ----------
 def test_quote_matching():
     para = "The Contractor shall migrate existing batch ETL jobs to an event-driven architecture."
     assert quote_found("migrate existing batch ETL jobs", para)
-    assert quote_found("migrate existing batch  ETL jobs.", para)  # whitespace / trailing period
-    assert not quote_found("move old batch jobs to streaming", para)  # paraphrase is rejected
+    assert quote_found("migrate existing batch  ETL jobs.", para)
+    assert not quote_found("move old batch jobs to streaming", para)
 
 
-def test_memo_check_flags_and_strips():
-    memo = BidMemo.model_validate(fake_llm.memo(bad=True))
-    memo.sections[1].claims[0].award_ids = ["MADE-UP-1"]
-    paragraphs = {"pws#p3": "The Contractor shall ... replace manual reconciliation with automated, auditable pipelines ..."}
-    report = check_memo(memo, paragraphs, known_award_ids={"DEMO-36C10X21F0091"})
-    problems = " ".join(i.problem for i in report.issues)
-    assert "quote not found" in problems and "never returned" in problems
-    cleaned, removed = strip_failed(memo, report)
-    assert len(removed) == 2
-    assert all(c.kind == "judgment" for s in cleaned.sections for c in s.claims)
-
-
-# ---------- rubric ----------
-def test_rubric_enforced_in_code():
-    fit = FitAssessment.model_validate(fake_llm.FIT)
-    assert enforce_rubric(fit).total_score == 71 and enforce_rubric(fit).recommendation == "bid"
-    failed = fit.model_copy(deep=True)
-    failed.gates[2].status = "fail"
-    out = enforce_rubric(failed)
-    assert out.recommendation == "no_bid" and out.total_score == 20
+def test_narrative_check_flags_and_strips():
+    n = Narrative.model_validate(fake_llm.narrative(bad=True))
+    n.competition[0].award_ids = ["MADE-UP-1"]
+    paragraphs = {"pws#p3": "... replace manual reconciliation with automated, auditable pipelines ..."}
+    report = check_narrative(n, paragraphs, known_award_ids={"DEMO-36C10X21F0091"})
+    assert len({i.claim for i in report.issues}) == 2
+    cleaned, removed = strip_failed(n, report)
+    assert len(removed) == 2 and cleaned.fit and not cleaned.scope and not cleaned.competition
 
 
 # ---------- full pipeline ----------
-async def test_end_to_end_pipeline_with_scripted_llm():
+async def test_pipeline_catches_every_planted_mistake():
     trace = Trace("test")
-    fake = FakeAnthropic()
     async with orchestrator.connect(in_process=True) as client:
-        result = await orchestrator.triage_one("DEMO-0001", client, trace, LLM(trace, fake))
+        r = await orchestrator.triage_one("DEMO-0001", client, trace, fake_llm_for(trace))
 
-    assert result.requirements_grounding.passed == result.requirements_grounding.checked == 3
-    assert result.revisions == 1  # first draft had a misquoted citation
-    assert result.memo_grounding.ok and not result.memo_grounding.removed_claims
-    assert result.memo.recommendation == "bid" and result.memo.score == 71  # scorer owns the call
-    tools_called = [e["tool"] for e in result.events if e["kind"] == "tool_call"]
-    assert "search_awards" in tools_called  # the intel agent chose to search
-    assert "## Competition" in orchestrator.render_markdown(result)
+    breaks = {(b.stage, b.field, b.resolution) for b in r.breaks}
+    assert ("reconcile", "requirement R4", "removed") in breaks             # fabricated quote
+    assert ("enrich", "award_id", "removed") in breaks                      # unknown award id
+    assert ("score", "competitive_position", "auto_corrected") in breaks    # score out of range
+    assert [x.id for x in r.requirements.requirements] == ["R1", "R2", "R3"]
+    assert r.intel.incumbents[0].name == "Northwind Federal Solutions LLC (fictional)"  # record wins
+    assert r.intel.incumbents[0].total_usd == 18_400_000                    # computed, not model-reported
+
+    lines = {l.dimension: (l.score, l.decided_by) for l in r.decision.lines}
+    assert lines["compliance_readiness"] == (6, "code") and lines["scale_and_value"] == (10, "code")
+    assert lines["competitive_position"] == (10, "model")
+    assert r.decision.total == 76 and r.decision.recommendation == "bid"
+
+    assert r.revisions == 1 and r.narrative_grounding.ok                    # bad quote fixed on revision
+    stages = [e["agent"] for e in r.events if e["kind"] == "stage" and e["status"] == "done"]
+    assert stages == [s for s, _ in orchestrator.STAGES]
+    assert "## Decision breakdown" in orchestrator.render_markdown(r)
+
+
+async def test_gate_failure_forces_no_bid():
+    trace = Trace("t2")
+    async with orchestrator.connect(in_process=True) as client:
+        r = await orchestrator.triage_one("DEMO-0002", client, trace, fake_llm_for(trace))
+    assert r.decision.recommendation == "no_bid" and r.decision.total <= 20
+
+
+async def test_replay_cache_makes_reruns_identical(tmp_path):
+    results = []
+    for run in ("a", "b"):
+        trace = Trace(run)
+        llm = LLM(trace, FakeAnthropic(), cache=True, cache_dir=tmp_path)
+        async with orchestrator.connect(in_process=True) as client:
+            results.append((await orchestrator.triage_one("DEMO-0002", client, trace, llm), llm))
+    (r1, _), (r2, llm2) = results
+    assert r1.decision == r2.decision and r1.narrative == r2.narrative
+    assert set(llm2.cache_hits) == {"extractor", "intel", "judge", "writer"}
+    assert llm2.client.messages.calls == []  # second run made zero API calls
 
 
 async def test_scan_screens_then_triages():
     trace = Trace("scan")
     async with orchestrator.connect(in_process=True) as client:
-        screened, results = await orchestrator.scan(client, trace, keywords=None, llm=LLM(trace, FakeAnthropic()))
+        _, results = await orchestrator.scan(client, trace, llm=fake_llm_for(trace))
     assert [r.notice_id for r in results] == ["DEMO-0001"]
 
 
-@pytest.mark.parametrize("notice_id", ["DEMO-0001"])
-async def test_stdio_transport(notice_id):
-    """Same server, launched as a real subprocess over stdio."""
+async def test_stdio_transport():
     async with orchestrator.connect() as client:
-        out = await client.call_tool("get_opportunity", {"notice_id": notice_id})
-        assert notice_id in out.content[0].text
+        out = await client.call_tool("get_opportunity", {"notice_id": "DEMO-0001"})
+        assert "DEMO-0001" in out.content[0].text

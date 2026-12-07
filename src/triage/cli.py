@@ -33,7 +33,7 @@ async def _scan(keywords: str | None, naics: str | None, top_k: int) -> None:
         print(f"  {d.priority:<12} {d.notice_id}  {d.reason}")
     for r in results:
         orchestrator.save(r)
-        print(f"\n{r.notice_id}: {r.memo.recommendation} ({r.memo.score}) {r.memo.headline}")
+        print(f"\n{r.notice_id}: {r.decision.recommendation} ({r.decision.total}) {r.narrative.headline}")
     print(f"\nUsage: {trace.cost()}")
 
 

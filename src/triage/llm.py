@@ -13,6 +13,7 @@ Two primitives, and every agent is built from one of them:
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any, TypeVar
 
@@ -20,7 +21,11 @@ from anthropic import AsyncAnthropic
 from mcp import Client
 from pydantic import BaseModel, ValidationError
 
+from triage.config import settings
 from triage.trace import Trace
+
+# bump when prompts or schemas change, so the replay cache doesn't serve stale outputs
+PROMPT_VERSION = "2026-12-07.2"
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -105,9 +110,31 @@ class McpTools:
 
 
 class LLM:
-    def __init__(self, trace: Trace, client: Any | None = None):
+    def __init__(self, trace: Trace, client: Any | None = None, cache: bool | None = None, cache_dir: Any = None):
         self.trace = trace
+        self.cache_dir = cache_dir or settings.cache_dir / "llm"
         self.client = client or AsyncAnthropic()
+        self.cache = settings.llm_cache if cache is None else cache
+        self.cache_hits: list[str] = []
+
+    # ---------- replay cache: makes reruns deterministic and free ----------
+    def _key(self, *parts: Any) -> str:
+        blob = json.dumps([PROMPT_VERSION, *parts], sort_keys=True, default=str)
+        return hashlib.sha256(blob.encode()).hexdigest()[:24]
+
+    def _load(self, agent: str, key: str) -> dict[str, Any] | None:
+        path = self.cache_dir / f"{key}.json"
+        if not (self.cache and path.exists()):
+            return None
+        self.cache_hits.append(agent)
+        self.trace.emit(agent, "cache_hit", summary="replayed saved output (same inputs)")
+        return json.loads(path.read_text())
+
+    def _save(self, key: str, value: dict[str, Any]) -> None:
+        if not self.cache:
+            return
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        (self.cache_dir / f"{key}.json").write_text(json.dumps(value, default=str))
 
     async def _create(self, agent: str, model: str, **kwargs: Any) -> Any:
         self.trace.emit(agent, "llm_call", model=model, summary=model)
@@ -125,8 +152,12 @@ class LLM:
         return resp
 
     async def structured(
-        self, agent: str, model: str, system: str, user: str, schema: type[T], max_tokens: int = 16000
+        self, agent: str, model: str, system: str, user: str, schema: type[T], max_tokens: int = 16000,
+        cache: bool = True,
     ) -> T:
+        key = self._key(agent, model, system, user, schema.__name__)
+        if cache and (hit := self._load(agent, key)):
+            return schema.model_validate(hit["output"])
         messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
         fmt = {"format": {"type": "json_schema", "schema": strict_schema(schema)}}
         for attempt in range(2):
@@ -137,6 +168,8 @@ class LLM:
             try:
                 out = schema.model_validate_json(raw)
                 self.trace.emit(agent, "output", schema=schema.__name__, summary=f"valid {schema.__name__}")
+                if cache:
+                    self._save(key, {"output": out.model_dump()})
                 return out
             except ValidationError as exc:
                 self.trace.emit(agent, "invalid", errors=exc.error_count(), stop_reason=resp.stop_reason, summary=str(exc)[:200])
@@ -160,6 +193,11 @@ class LLM:
         max_turns: int = 8,
         max_tokens: int = 8000,
     ) -> T:
+        key = self._key(agent, model, system, user, allowed, schema.__name__)
+        if hit := self._load(agent, key):
+            tools.history.extend(tuple(h) for h in hit["history"])
+            return schema.model_validate(hit["output"])
+        start = len(tools.history)
         submit = _submit_tool(schema)
         all_tools = tools.definitions(allowed) + [submit]
         system = system + "\n\nWhen you have what you need, call the submit tool with your final answer."
@@ -186,6 +224,7 @@ class LLM:
                     try:
                         out = schema.model_validate(block.input)
                         self.trace.emit(agent, "output", schema=schema.__name__, summary=f"valid {schema.__name__}")
+                        self._save(key, {"output": out.model_dump(), "history": tools.history[start:]})
                         return out
                     except ValidationError as exc:
                         results.append(

@@ -9,6 +9,7 @@ Metrics:
   constraints      - set-aside, NAICS, facility clearance, hosting level extracted correctly
   citations        - share of requirement citations that verify against the source text
   memo claims      - share verified on first draft, and how many had to be removed
+  breaks           - disagreements and failed checks the code caught
 """
 
 from __future__ import annotations
@@ -24,51 +25,52 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 
-from triage import orchestrator  # noqa: E402
+from triage import orchestrator, rules  # noqa: E402
 from triage.llm import LLM  # noqa: E402
 from triage.trace import Trace  # noqa: E402
 
 
 def constraint_checks(label: dict, req) -> dict[str, bool]:
-    fcl_required = req.facility_clearance.strip().lower() not in {"none", "n/a", "not required", ""}
-    hosting = (req.hosting_compliance or "").lower()
+    """Only the fields the model extracts. SAM.gov metadata fields are read by code and not scored here."""
+    fcl_required = req.facility_clearance_level not in {"none", "not_stated"}
+    hosting = req.hosting_level if req.hosting_level != "not_stated" else "none"
     return {
-        "set_aside": label["set_aside"].lower() in (req.set_aside or "").lower(),
-        "naics": label["naics"] == (req.naics or "").strip(),
+        "set_aside_text": rules.set_aside_from_text(req.set_aside_text) == label["set_aside"],
         "facility_clearance": label["facility_clearance_required"] == fcl_required,
-        "hosting": label["hosting_compliance"] in hosting if label["hosting_compliance"] else "fedramp" not in hosting,
+        "personnel_clearance": label["personnel_clearance"] == req.personnel_clearance_level,
+        "hosting": label["hosting"] == hosting,
     }
 
 
-async def evaluate(fake: bool) -> str:
+async def evaluate(fake: bool, fresh: bool) -> str:
     labels = [json.loads(l) for l in (ROOT / "evals" / "labels.jsonl").read_text().splitlines() if l.strip()]
     rows = []
     async with orchestrator.connect(in_process=fake) as client:
         for label in labels:
             trace = Trace(orchestrator.new_run_id())
-            llm = None
             if fake:
                 from fake_llm import FakeAnthropic
 
-                llm = LLM(trace, FakeAnthropic())
+                llm = LLM(trace, FakeAnthropic(), cache=False)
+            else:
+                llm = LLM(trace, cache=not fresh)
             try:
                 r = await orchestrator.triage_one(label["notice_id"], client, trace, llm)
             except Exception as exc:
                 rows.append({"id": label["notice_id"], "error": f"{type(exc).__name__}: {exc}"})
                 continue
             checks = constraint_checks(label, r.requirements)
-            first_check = next(e for e in r.events if e["agent"] == "grounding" and e["summary"].startswith("memo:"))
-            passed, total = map(int, first_check["summary"].split(": ")[1].split(" ")[0].split("/"))
             rows.append(
                 {
                     "id": label["notice_id"],
                     "expected": label["recommendation"],
-                    "got": r.fit.recommendation,
-                    "score": r.fit.total_score,
+                    "got": r.decision.recommendation,
+                    "score": r.decision.total,
                     "constraints": checks,
                     "req_cites": (r.requirements_grounding.passed, r.requirements_grounding.checked),
-                    "memo_first": (passed, total),
-                    "removed": len(r.memo_grounding.removed_claims),
+                    "memo_first": (r.first_draft_grounding.passed, r.first_draft_grounding.checked),
+                    "removed": len(r.narrative_grounding.removed_claims),
+                    "breaks": len(r.breaks),
                     "seconds": r.elapsed_s,
                     "tokens": sum(u["input"] + u["output"] for u in r.cost["per_model"].values()),
                     "usd": r.cost["total_usd"],
@@ -87,10 +89,11 @@ async def evaluate(fake: bool) -> str:
         "",
         f"- Opportunities: {len(rows)} ({len(rows) - len(ok)} errored)",
         f"- Recommendation agreement: {agree}/{len(ok)} ({pct(agree, len(ok))})",
-        f"- Hard-constraint extraction: {sum(cons)}/{len(cons)} ({pct(sum(cons), len(cons))})",
+        f"- Constraint extraction (model fields): {sum(cons)}/{len(cons)} ({pct(sum(cons), len(cons))})",
         f"- Requirement citations verified: {pct(sum(a for a, _ in rc), sum(b for _, b in rc))}",
         f"- Memo claims verified on first draft: {pct(sum(a for a, _ in mf), sum(b for _, b in mf))}",
         f"- Claims removed after revision: {sum(r['removed'] for r in ok)}",
+        f"- Breaks logged: {sum(r['breaks'] for r in ok)}",
         f"- Median latency: {round(statistics.median([r['seconds'] for r in ok]), 1) if ok else 'n/a'}s, "
         f"median tokens: {statistics.median([r['tokens'] for r in ok]) if ok else 'n/a'}",
         "",
@@ -112,9 +115,10 @@ async def evaluate(fake: bool) -> str:
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--fake", action="store_true")
+    p.add_argument("--fake", action="store_true", help="scripted LLM; checks the harness itself")
+    p.add_argument("--fresh", action="store_true", help="ignore the replay cache and call Claude again")
     a = p.parse_args()
-    report = asyncio.run(evaluate(a.fake))
+    report = asyncio.run(evaluate(a.fake, a.fresh))
     out = ROOT / "evals" / "results"
     out.mkdir(exist_ok=True)
     path = out / f"{datetime.now():%Y%m%d-%H%M%S}{'-fake' if a.fake else ''}.md"

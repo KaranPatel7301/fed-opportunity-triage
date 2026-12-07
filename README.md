@@ -20,24 +20,31 @@ The recommendation is advisory; a person makes the bid decision.
 
 ## How it works
 
-```
-search -> screener -> [extractor || intel agent] -> fit scorer (skill) -> memo writer -> grounding check
-```
+Built like a reconciliation pipeline. Code owns everything structured data can answer; Claude
+only reads free text and makes judgment calls; every disagreement or failed check is logged as
+a break.
+
+| # | Stage | Who |
+|---|---|---|
+| 1 | Ingest documents through the MCP server | code |
+| 2 | Normalize SAM.gov metadata (the system of record) | code |
+| 3 | Extract requirements with verbatim citations | model |
+| 4 | Reconcile: verify quotes, compare with metadata | code |
+| 5 | Enrich: baseline award search, intel agent, verify ids, recompute $ | code + model |
+| 6 | Score: gates, compliance, scale in code; 3 judgment scores by model; total in code | code + model |
+| 7 | Write the narrative (tables come from code) | model |
+| 8 | Verify every claim, one revision, fail closed | code |
 
 - **MCP server** (`src/triage/mcp_server.py`): `search_opportunities`, `get_opportunity`,
-  `read_document`, `search_awards`, plus the capability profile as a resource. Wraps the SAM.gov
-  and USAspending APIs with a disk cache.
-- **Orchestrator** (`src/triage/orchestrator.py`): launches the server over stdio as an MCP
-  client and runs the agents. Extraction and competitive intel run in parallel.
-- **Agents** (`src/triage/agents/`): each returns a typed Pydantic model via a forced tool call.
-  The intel agent runs its own tool loop and decides what to search.
-- **Skill** (`skills/capability-fit/`): the scoring rubric and company profile, loaded by the
-  fit scorer and screener.
-- **Grounding check** (`agents/grounding.py`): verifies in code that every quoted citation
-  exists in the cited paragraph and every award id came back from USAspending. One revision,
-  then unverified claims are removed.
+  `read_document`, `search_awards`, plus the capability profile as a resource.
+- **Rules engine** (`src/triage/rules.py`): normalize, reconcile, verify awards, gates, scores.
+  No model calls.
+- **Agents** (`src/triage/agents/`): extractor, intel (MCP tool loop), judge, writer, screener.
+- **Skill** (`skills/capability-fit/`): rubric and company profile.
+- **Replay cache + audit record**: same inputs give the same output; every run records its
+  input hash, prompt version, models and breaks.
 
-Details and design tradeoffs: [docs/architecture.md](docs/architecture.md).
+Details: [docs/architecture.md](docs/architecture.md). Interview notes: [docs/talk-track.md](docs/talk-track.md).
 
 ## Run it
 

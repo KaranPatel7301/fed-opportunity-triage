@@ -1,4 +1,10 @@
-"""Competitive intel agent: decides what to search on USAspending to find the incumbent."""
+"""Competitive intel agent: interprets award data and decides whether to search further.
+
+The orchestrator always runs one baseline search (agency + NAICS) in code first, so
+every run has the same floor. The agent may add up to three searches of its own.
+Its output is then checked in rules.verify_intel: unknown award ids are dropped and
+all dollar figures are recomputed from the raw rows.
+"""
 
 from __future__ import annotations
 
@@ -9,26 +15,29 @@ from triage.config import settings
 from triage.llm import LLM, McpTools
 from triage.schemas import CompetitiveIntel
 
-SYSTEM = """You are a competitive intelligence analyst for a federal contractor. Given a new
-opportunity, find who has done this work for this agency before and what similar contracts
-were worth, using the search_awards tool (USAspending data).
+SYSTEM = """You are a competitive intelligence analyst for a federal contractor. You are given a
+new opportunity and the results of a baseline USAspending search (same agency, same NAICS).
+Decide which past awards are really the same kind of work, and who the likely incumbents are.
 
 How to work:
-- Start narrow (same agency + NAICS + 2 or 3 scope keywords), then broaden if you find nothing.
-- Run at most 4 searches. Stop early once you have a clear picture.
-- Only report incumbents and values that appear in tool results, and include their exact Award IDs.
-  If nothing relevant turns up, say so; an empty list is a valid answer.
-- In notes, say how confident you are and why (for example, award descriptions that closely
-  match the PWS versus loose keyword overlap)."""
+- If the baseline already answers the question, submit without searching.
+- Otherwise use search_awards with scope keywords. At most 3 extra searches.
+- Only name incumbents that appear in award rows, and list their exact Award IDs.
+  Do not compute totals or ranges; code does the arithmetic from the rows.
+- An empty incumbent list is a valid answer.
+- Set confidence: high if award descriptions closely match the PWS, moderate if they are
+  related work at the same agency, low if the overlap is mostly keywords."""
 
 
-async def investigate(llm: LLM, tools: McpTools, opportunity: dict[str, Any], scope_hint: str) -> CompetitiveIntel:
+async def investigate(
+    llm: LLM, tools: McpTools, opportunity: dict[str, Any], scope_hint: str, baseline: str
+) -> CompetitiveIntel:
     user = (
-        "Opportunity:\n"
-        f"{json.dumps(opportunity, indent=2)}\n\n"
+        f"Opportunity:\n{json.dumps(opportunity, indent=2)}\n\n"
         f"Scope (from the notice): {scope_hint}\n\n"
-        "Find likely incumbents and comparable award values, then submit."
+        f"Baseline search results (agency + NAICS, run by code):\n{baseline}\n\n"
+        "Identify likely incumbents, search further only if needed, then submit."
     )
     return await llm.tool_loop(
-        "intel", settings.fast_model, SYSTEM, user, tools, ["search_awards"], CompetitiveIntel, max_turns=6
+        "intel", settings.fast_model, SYSTEM, user, tools, ["search_awards"], CompetitiveIntel, max_turns=5
     )

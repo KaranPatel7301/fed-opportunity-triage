@@ -27,6 +27,8 @@ class Settings:
     fixtures_dir: Path = REPO_ROOT / "fixtures"
     skills_dir: Path = REPO_ROOT / "skills"
     runs_dir: Path = REPO_ROOT / "runs"
+    # replay cache: same inputs -> same model output, no API call (set TRIAGE_LLM_CACHE=0 to disable)
+    llm_cache: bool = os.getenv("TRIAGE_LLM_CACHE", "1") != "0"
 
     def price(self, model: str) -> tuple[float | None, float | None]:
         """USD per million (input, output) tokens, if configured."""

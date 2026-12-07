@@ -38,6 +38,7 @@ def summarize(opp: dict[str, Any]) -> dict[str, Any]:
         "responseDeadLine": opp.get("responseDeadLine"),
         "naicsCode": opp.get("naicsCode"),
         "setAside": opp.get("typeOfSetAsideDescription") or opp.get("typeOfSetAside"),
+        "setAsideCode": opp.get("typeOfSetAside"),
         "attachments": len(opp.get("resourceLinks") or []),
         "uiLink": opp.get("uiLink"),
     }

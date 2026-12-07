@@ -16,8 +16,11 @@ Rules:
 - Use only the documents provided. If something is not stated, use "none" or null. Never guess.
 - Every requirement cites at least one paragraph id exactly as shown (like "pws#p7") with a short
   quote copied word for word from that paragraph. Do not paraphrase inside quotes.
-- Capture hard constraints separately and precisely: set-aside, NAICS, facility clearance,
-  personnel clearance or investigation tier, hosting or compliance level, deadlines.
+- Report hard constraints as the documents state them. Code compares them against SAM.gov
+  metadata afterwards, so copy what the text says even if it looks inconsistent.
+- Clearance and hosting levels use fixed values. Pick "not_stated" when the documents are
+  silent; pick "none" only when they say none is required. Tier 1 or Tier 2 investigations
+  and public trust positions are "public_trust".
 - Keep requirement text to one plain sentence each. Merge duplicates.
 - List genuine ambiguities a capture manager would want to ask the contracting officer about."""
 

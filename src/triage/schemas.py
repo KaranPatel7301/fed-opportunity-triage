@@ -1,15 +1,25 @@
-"""Typed contracts between agents.
+"""Typed contracts between stages.
 
-Every agent returns one of these models via a forced tool call, so outputs are
-validated before the next agent sees them. Facts carry citations (paragraph id
-+ verbatim quote) or award ids, which the grounding check verifies in code.
+Two kinds of model here:
+- Model outputs (RequirementsExtraction, CompetitiveIntel, ModelScores, Narrative):
+  what Claude returns, validated by Pydantic before anything downstream sees it.
+- Code outputs (Facts, Decision, Break, ...): computed deterministically by
+  rules.py. Nothing in these comes from a model without being checked first.
 """
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+FacilityLevel = Literal["none", "confidential", "secret", "top_secret", "not_stated"]
+PersonnelLevel = Literal["none", "public_trust", "secret", "top_secret", "ts_sci", "not_stated"]
+HostingLevel = Literal[
+    "none", "fedramp_low", "fedramp_moderate", "fedramp_high", "il2", "il4", "il5", "il6", "not_stated"
+]
+Recommendation = Literal["bid", "bid_with_teaming", "no_bid"]
+DecidedBy = Literal["code", "model"]
 
 
 class Citation(BaseModel):
@@ -17,7 +27,9 @@ class Citation(BaseModel):
     quote: str = Field(description="Short verbatim excerpt (under 30 words) copied from that paragraph")
 
 
-# ---------- requirements extractor ----------
+# =================== model outputs ===================
+
+
 class Requirement(BaseModel):
     id: str = Field(description="R1, R2, ...")
     category: Literal["technical", "security", "personnel", "eligibility", "schedule", "evaluation", "other"]
@@ -27,86 +39,68 @@ class Requirement(BaseModel):
 
 class RequirementsExtraction(BaseModel):
     scope_summary: str = Field(description="Two or three sentences on what the government is buying")
-    set_aside: str | None
-    naics: str | None
-    facility_clearance: str = Field(description="Required facility clearance, or 'none'")
-    personnel_clearance: str = Field(description="Highest personnel clearance or investigation tier required, or 'none'")
-    hosting_compliance: str | None = Field(description="e.g. FedRAMP High, IL5, or null if not stated")
-    period_of_performance: str | None
-    response_deadline: str | None
+    set_aside_text: str | None = Field(description="Set-aside exactly as the documents state it, or null")
+    naics: str | None = Field(description="6-digit NAICS code if the documents state one")
+    response_deadline: str | None = Field(description="Response deadline as YYYY-MM-DD if stated")
+    facility_clearance_level: FacilityLevel
+    personnel_clearance_level: PersonnelLevel = Field(
+        description="Highest personnel level required. Tier 1/2 or public trust investigations = public_trust"
+    )
+    hosting_level: HostingLevel = Field(description="Required cloud authorization level, if any")
     evaluation_basis: str | None = Field(description="e.g. LPTA or best value, plus what matters most")
     requirements: list[Requirement]
-    ambiguities: list[str] = Field(default_factory=list, description="Things a capture manager should ask the CO about")
+    ambiguities: list[str] = Field(default_factory=list, description="Things to ask the contracting officer")
 
 
-# ---------- competitive intel ----------
 class Incumbent(BaseModel):
     name: str
     award_ids: list[str] = Field(min_length=1)
-    total_value_usd: float
     relevance: str = Field(description="Why this award relates to the opportunity")
 
 
 class CompetitiveIntel(BaseModel):
     likely_incumbents: list[Incumbent]
-    comparable_award_low_usd: float | None = Field(description="Smallest comparable award value found")
-    comparable_award_high_usd: float | None = Field(description="Largest comparable award value found")
     searches_run: list[str] = Field(description="Short description of each search you ran")
+    confidence: Literal["high", "moderate", "low"]
     notes: str
 
 
-# ---------- fit scorer ----------
-class GateResult(BaseModel):
-    gate: Literal["eligibility", "naics", "clearance", "timeline"]
-    status: Literal["pass", "fail", "unknown"]
-    reasoning: str
-    requirement_ids: list[str] = Field(default_factory=list)
-
-
-class DimensionScore(BaseModel):
-    dimension: Literal["technical_match", "past_performance", "compliance_readiness", "scale_and_value", "competitive_position"]
+class Judgment(BaseModel):
     score: int
-    max_score: int
     requirement_ids: list[str] = Field(default_factory=list)
-    reasoning: str
+    reasoning: str = Field(description="One or two sentences")
 
 
-Recommendation = Literal["bid", "bid_with_teaming", "no_bid"]
+class ModelScores(BaseModel):
+    """Only the dimensions that need judgment. Everything else is scored in code."""
 
-
-class FitAssessment(BaseModel):
-    gates: list[GateResult]
-    dimensions: list[DimensionScore]
-    total_score: int = Field(ge=0, le=100)
-    recommendation: Recommendation
+    technical_match: Judgment = Field(description="0 to 40")
+    past_performance: Judgment = Field(description="0 to 25")
+    competitive_position: Judgment = Field(description="0 to 10")
     gaps: list[str]
     teaming_suggestions: list[str] = Field(default_factory=list)
 
 
-# ---------- memo writer ----------
 class Claim(BaseModel):
     text: str
     kind: Literal["fact", "judgment"] = Field(
-        description="fact = something the documents or award data state; judgment = your assessment"
+        description="fact = the documents or award data say it; judgment = your assessment"
     )
     citations: list[Citation] = Field(default_factory=list)
     award_ids: list[str] = Field(default_factory=list)
 
 
-class MemoSection(BaseModel):
-    title: str
-    claims: list[Claim]
+class Narrative(BaseModel):
+    """The only free text in the brief. Tables, gates and scores are rendered by code."""
 
-
-class BidMemo(BaseModel):
-    headline: str = Field(description="One line: recommendation and the main reason")
-    recommendation: Recommendation
-    score: int
-    sections: list[MemoSection]
+    headline: str = Field(description="One line: the recommendation you were given and the main reason")
+    scope: list[Claim] = Field(description="What the government is buying, 3 to 5 claims")
+    fit: list[Claim] = Field(description="Why we fit and where we fall short, 3 to 5 claims")
+    competition: list[Claim] = Field(description="Incumbents and our angle, 1 to 3 claims")
+    next_steps: list[str]
     open_questions: list[str]
 
 
-# ---------- screening (batch mode) ----------
 class ScreenDecision(BaseModel):
     notice_id: str
     priority: Literal["deep_triage", "skip"]
@@ -115,3 +109,94 @@ class ScreenDecision(BaseModel):
 
 class ScreenResult(BaseModel):
     decisions: list[ScreenDecision]
+
+
+# =================== code outputs ===================
+
+
+class Facts(BaseModel):
+    """SAM.gov structured metadata, normalized. This is the system of record."""
+
+    notice_id: str
+    title: str
+    agency_path: str | None
+    agency_toptier: str | None
+    set_aside_code: str | None
+    set_aside_category: str | None  # small_business, 8a, sdvosb, ... or None for full and open
+    naics: str | None
+    response_deadline: str | None  # YYYY-MM-DD
+    days_until_deadline: int | None
+    notice_type: str | None
+
+
+class Break(BaseModel):
+    """A disagreement between two sources, or an output that failed a check. Same idea as a recon break."""
+
+    stage: str
+    field: str
+    system_of_record: str | None
+    found: str | None
+    resolution: Literal["auto_corrected", "removed", "needs_review"]
+    note: str
+
+
+class VerifiedAward(BaseModel):
+    award_id: str
+    recipient: str
+    amount_usd: float
+    start: str | None
+    end: str | None
+    description: str | None
+
+
+class VerifiedIncumbent(BaseModel):
+    name: str
+    awards: list[VerifiedAward]
+    total_usd: float
+    relevance: str
+
+
+class VerifiedIntel(BaseModel):
+    incumbents: list[VerifiedIncumbent]
+    comparable_low_usd: float | None
+    comparable_median_usd: float | None
+    comparable_high_usd: float | None
+    awards_seen: int
+    confidence: str
+    notes: str
+
+
+class GateResult(BaseModel):
+    gate: Literal["eligibility", "naics", "clearance", "timeline"]
+    status: Literal["pass", "fail", "unknown"]
+    reasoning: str
+    decided_by: DecidedBy = "code"
+
+
+class ScoreLine(BaseModel):
+    dimension: str
+    score: int
+    max_score: int
+    decided_by: DecidedBy
+    reasoning: str
+    requirement_ids: list[str] = Field(default_factory=list)
+
+
+class Decision(BaseModel):
+    gates: list[GateResult]
+    lines: list[ScoreLine]
+    total: int
+    capped: bool
+    recommendation: Recommendation
+    gaps: list[str]
+    teaming_suggestions: list[str]
+
+
+class Audit(BaseModel):
+    input_hash: str
+    prompt_version: str
+    models: dict[str, str]
+    cache_hits: list[str]
+    decided_by_code: int
+    decided_by_model: int
+    extra: dict[str, Any] = Field(default_factory=dict)
