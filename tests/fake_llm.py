@@ -18,6 +18,17 @@ def _block(name: str, data: dict[str, Any]) -> SimpleNamespace:
     return SimpleNamespace(type="tool_use", id=f"toolu_{next(_ids)}", name=name, input=data)
 
 
+def _json(data: dict[str, Any]) -> SimpleNamespace:
+    import json
+
+    usage = SimpleNamespace(input_tokens=1000, output_tokens=200, cache_read_input_tokens=0)
+    return SimpleNamespace(content=[SimpleNamespace(type="text", text=json.dumps(data))], usage=usage, stop_reason="end_turn")
+
+
+_BY_FIELD = {"requirements": "RequirementsExtraction", "gates": "FitAssessment", "sections": "BidMemo",
+             "decisions": "ScreenResult", "likely_incumbents": "CompetitiveIntel"}
+
+
 def _resp(*blocks: SimpleNamespace) -> SimpleNamespace:
     usage = SimpleNamespace(input_tokens=1000, output_tokens=200, cache_read_input_tokens=0)
     return SimpleNamespace(content=list(blocks), usage=usage, stop_reason="tool_use")
@@ -143,34 +154,41 @@ class FakeMessages:
 
     async def create(self, **kw: Any) -> SimpleNamespace:
         self.calls.append(kw)
-        schema = kw["tools"][-1]["input_schema"]["title"]
+        # mirror the real API: forced tool_choice is rejected on current models
+        assert kw.get("tool_choice", {}).get("type") not in {"tool", "any"}, "forced tool_choice not supported"
+        if "output_config" in kw:
+            props = kw["output_config"]["format"]["schema"]["properties"]
+            schema = next(v for k, v in _BY_FIELD.items() if k in props)
+            assert "tools" not in kw
+        else:
+            schema = kw["tools"][-1]["input_schema"]["title"]
         first_msg = str(kw["messages"][0]["content"])
         second = "DEMO-0002" in first_msg or "238210" in first_msg
-        if second and schema in {"RequirementsExtraction", "FitAssessment", "BidMemo"}:
-            data = {"RequirementsExtraction": REQUIREMENTS_2, "FitAssessment": FIT_2, "BidMemo": MEMO_2}[schema]
-            return _resp(_block("submit", data))
-        if second and schema == "CompetitiveIntel":
-            return _resp(_block("submit", INTEL_2))
-        if schema == "RequirementsExtraction":
-            return _resp(_block("submit", REQUIREMENTS))
+
         if schema == "CompetitiveIntel":
+            if second:
+                return _resp(_block("submit", INTEL_2))
             already_searched = any(
-                isinstance(m["content"], list) and any(getattr(b, "type", None) == "tool_result" or (isinstance(b, dict) and b.get("type") == "tool_result") for b in m["content"])
+                isinstance(m["content"], list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in m["content"])
                 for m in kw["messages"]
             )
             if not already_searched:
                 return _resp(_block("search_awards", {"agency": "Department of Veterans Affairs", "naics": "541512"}))
             return _resp(_block("submit", INTEL))
+        if schema == "RequirementsExtraction":
+            return _json(REQUIREMENTS_2 if second else REQUIREMENTS)
         if schema == "FitAssessment":
-            return _resp(_block("submit", FIT))
+            return _json(FIT_2 if second else FIT)
         if schema == "BidMemo":
+            if second:
+                return _json(MEMO_2)
             self.writer_calls += 1
-            return _resp(_block("submit", memo(bad=self.writer_calls == 1)))
+            return _json(memo(bad=self.writer_calls == 1))
         if schema == "ScreenResult":
-            return _resp(_block("submit", {"decisions": [
+            return _json({"decisions": [
                 {"notice_id": "DEMO-0001", "priority": "deep_triage", "reason": "Data + AI, small business"},
                 {"notice_id": "DEMO-0002", "priority": "skip", "reason": "8(a) and TS facility clearance"},
-            ]}))
+            ]})
         raise AssertionError(f"unexpected schema {schema}")
 
 

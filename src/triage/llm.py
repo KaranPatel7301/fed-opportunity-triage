@@ -2,11 +2,13 @@
 
 Two primitives, and every agent is built from one of them:
 
-* ``structured``: one call, output forced through a ``submit`` tool whose
-  input_schema is a Pydantic model. Invalid output is sent back as a tool
-  error once, so the model can fix it.
-* ``tool_loop``: the model may call MCP tools for several turns, then must
-  finish by calling ``submit``. This is where the agent decides what to look up.
+* ``structured``: one call using the API's structured outputs
+  (``output_config.format`` = JSON schema built from a Pydantic model). The
+  reply is validated by Pydantic; invalid output goes back once with the error.
+* ``tool_loop``: the model may call MCP tools for several turns, then finishes
+  by calling a ``submit`` tool. Current models reject forced ``tool_choice``,
+  so the loop nudges instead: a turn with no tool call gets a reminder, and the
+  last turn offers ``submit`` only.
 """
 
 from __future__ import annotations
@@ -23,12 +25,47 @@ from triage.trace import Trace
 T = TypeVar("T", bound=BaseModel)
 
 
+_UNSUPPORTED = {"title", "default", "minLength", "maxLength", "minItems", "maxItems", "minimum", "maximum",
+                "exclusiveMinimum", "exclusiveMaximum"}
+
+
+def strict_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """Pydantic JSON schema -> the subset structured outputs accepts.
+
+    Inlines $defs, sets additionalProperties false on every object, and drops
+    numeric/length constraints (Pydantic still enforces them on the way back in).
+    """
+    raw = model.model_json_schema()
+    defs = raw.pop("$defs", {})
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            if "$ref" in node:
+                return walk(defs[node["$ref"].split("/")[-1]])
+            out = {k: walk(v) for k, v in node.items() if k not in _UNSUPPORTED}
+            if isinstance(node.get("properties"), dict):  # field names are data, never stripped
+                out["properties"] = {name: walk(sub) for name, sub in node["properties"].items()}
+            if out.get("type") == "object":
+                out["additionalProperties"] = False
+                out.setdefault("properties", {})
+            return out
+        if isinstance(node, list):
+            return [walk(n) for n in node]
+        return node
+
+    return walk(raw)
+
+
 def _submit_tool(schema: type[BaseModel]) -> dict[str, Any]:
     return {
         "name": "submit",
-        "description": f"Submit your final {schema.__name__}. Call this exactly once when done.",
+        "description": f"Submit your final {schema.__name__}. Call this exactly once, when you are done.",
         "input_schema": schema.model_json_schema(),
     }
+
+
+def _text(resp: Any) -> str:
+    return "".join(b.text for b in resp.content if getattr(b, "type", None) == "text")
 
 
 def _system(text: str) -> list[dict[str, Any]]:
@@ -87,37 +124,26 @@ class LLM:
         return resp
 
     async def structured(
-        self, agent: str, model: str, system: str, user: str, schema: type[T], max_tokens: int = 8000
+        self, agent: str, model: str, system: str, user: str, schema: type[T], max_tokens: int = 16000
     ) -> T:
         messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
-        tool = _submit_tool(schema)
+        fmt = {"format": {"type": "json_schema", "schema": strict_schema(schema)}}
         for attempt in range(2):
             resp = await self._create(
-                agent,
-                model,
-                system=_system(system),
-                messages=messages,
-                tools=[tool],
-                tool_choice={"type": "tool", "name": "submit"},
-                max_tokens=max_tokens,
+                agent, model, system=_system(system), messages=messages, output_config=fmt, max_tokens=max_tokens
             )
-            block = next(b for b in resp.content if b.type == "tool_use")
+            raw = _text(resp)
             try:
-                out = schema.model_validate(block.input)
+                out = schema.model_validate_json(raw)
                 self.trace.emit(agent, "output", schema=schema.__name__, summary=f"valid {schema.__name__}")
                 return out
             except ValidationError as exc:
-                self.trace.emit(agent, "invalid", errors=exc.error_count(), summary=str(exc)[:200])
+                self.trace.emit(agent, "invalid", errors=exc.error_count(), stop_reason=resp.stop_reason, summary=str(exc)[:200])
                 if attempt == 1:
                     raise
                 messages += [
-                    {"role": "assistant", "content": resp.content},
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "tool_result", "tool_use_id": block.id, "is_error": True, "content": str(exc)}
-                        ],
-                    },
+                    {"role": "assistant", "content": raw or "(empty)"},
+                    {"role": "user", "content": f"That output failed validation:\n{exc}\nReturn the corrected JSON."},
                 ]
         raise RuntimeError("unreachable")
 
@@ -131,9 +157,11 @@ class LLM:
         allowed: list[str],
         schema: type[T],
         max_turns: int = 8,
-        max_tokens: int = 4000,
+        max_tokens: int = 8000,
     ) -> T:
-        defs = tools.definitions(allowed) + [_submit_tool(schema)]
+        submit = _submit_tool(schema)
+        all_tools = tools.definitions(allowed) + [submit]
+        system = system + "\n\nWhen you have what you need, call the submit tool with your final answer."
         messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
         for turn in range(max_turns):
             last = turn == max_turns - 1
@@ -142,14 +170,17 @@ class LLM:
                 model,
                 system=_system(system),
                 messages=messages,
-                tools=defs,
-                # on the final turn, force a submission instead of another lookup
-                tool_choice={"type": "tool", "name": "submit"} if last else {"type": "any"},
+                tools=[submit] if last else all_tools,  # last turn: submitting is the only option
                 max_tokens=max_tokens,
             )
             messages.append({"role": "assistant", "content": resp.content})
+            calls = [b for b in resp.content if b.type == "tool_use"]
+            if not calls:
+                self.trace.emit(agent, "nudge", summary="no tool call, reminding to submit")
+                messages.append({"role": "user", "content": "Call the submit tool now with your final answer."})
+                continue
             results = []
-            for block in (b for b in resp.content if b.type == "tool_use"):
+            for block in calls:
                 if block.name == "submit":
                     try:
                         out = schema.model_validate(block.input)
