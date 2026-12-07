@@ -48,7 +48,11 @@
   .ev b { color:var(--ink); font-weight:600; }
   .verdict { display:flex; gap:16px; align-items:center; padding:14px; border:1px solid var(--line); border-radius:10px; }
   .rec { font-size:13px; font-weight:800; letter-spacing:.04em; padding:6px 12px; border-radius:8px; color:#fff; white-space:nowrap; }
-  .rec.bid { background:var(--pass); } .rec.bid_with_teaming { background:#b45309; } .rec.no_bid { background:var(--fail); }
+  .rec.bid { background:var(--pass); } .rec.bid_with_teaming { background:#b45309; } .rec.no_bid { background:var(--fail); } .rec.needs_review { background:#475569; }
+  .note { margin-top:10px; padding:9px 12px; border-radius:8px; font-size:13px; }
+  .note.replay { background:#eef2ff; color:#3730a3; } .note.live { background:var(--code-bg); color:var(--code); }
+  .note.warn { background:#fef3c7; color:#92400e; } .note.bad { background:#fde8e8; color:var(--fail); }
+  .stage.fallback .dot { border-color:#b45309; background:#b45309; color:#fff; }
   .score { font-size:28px; font-weight:800; font-variant-numeric:tabular-nums; white-space:nowrap; }
   .score small { font-size:13px; color:var(--soft); font-weight:600; }
   .headline { font-size:14.5px; font-weight:600; margin:0; }
@@ -122,14 +126,16 @@ function drawStages(state) {
   $("stages").innerHTML = STAGES.map((s, i) => {
     const st = state[s.name] || {};
     return `<div class="stage ${st.status || ""}">
-      <div class="dot">${st.status === "done" ? "✓" : i + 1}</div>
+      <div class="dot">${st.status === "done" ? "✓" : st.status === "fallback" ? "!" : i + 1}</div>
       <div><div class="n">${s.name} ${byPill(s.by)}</div><div class="s">${esc(st.summary || "")}</div></div>
       <div class="tm">${st.t != null ? st.t.toFixed(1) + "s" : ""}</div></div>`;
   }).join("");
 }
 
 async function loadOpps(keywords) {
-  const list = await (await fetch("/api/opportunities" + (keywords ? "?keywords=" + encodeURIComponent(keywords) : ""))).json();
+  let list;
+  try { list = await getJSON("/api/opportunities" + (keywords ? "?keywords=" + encodeURIComponent(keywords) : "")); }
+  catch (err) { $("opps").innerHTML = `<div class="note bad">Could not load opportunities: ${esc(err.message)}</div>`; return; }
   $("opps").className = "";
   $("opps").innerHTML = list.length ? list.map(o => `
     <div class="opp" data-id="${esc(o.noticeId)}">
@@ -140,12 +146,20 @@ async function loadOpps(keywords) {
   document.querySelectorAll(".opp").forEach(el => el.onclick = () => run(el.dataset.id, el));
 }
 
+async function getJSON(url, opts) {
+  const res = await fetch(url, opts);
+  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+  return res.json();
+}
+
 async function run(id, el) {
   document.querySelectorAll(".opp").forEach(e => e.classList.remove("active"));
   el.classList.add("active");
   const state = {}; drawStages(state); $("raw").innerHTML = "";
   $("brief").innerHTML = '<span class="empty">Running…</span>';
-  const { run_id } = await (await fetch(`/api/runs/${id}?fresh=${$("fresh").checked}`, { method: "POST" })).json();
+  let run_id;
+  try { ({ run_id } = await getJSON(`/api/runs/${id}?fresh=${$("fresh").checked}`, { method: "POST" })); }
+  catch (err) { $("brief").innerHTML = `<div class="note bad">Could not start the run: ${esc(err.message)}</div>`; return; }
   const src = new EventSource(`/api/runs/${run_id}/events`);
   let calls = 0, tools = 0, tokens = 0, hits = 0;
   src.onmessage = m => {
@@ -154,15 +168,22 @@ async function run(id, el) {
     if (e.kind === "tool_call") tools++;
     if (e.kind === "cache_hit") hits++;
     if (e.kind === "llm_done") tokens += (e.input_tokens || 0) + (e.output_tokens || 0);
+    if (e.kind === "fallback") { state[e.agent] = { ...(state[e.agent] || {}), fb: true }; }
     if (e.kind === "stage") {
-      state[e.agent] = { status: e.status === "start" ? "running" : "done", summary: e.status === "start" ? "running…" : e.summary, t: e.status === "done" ? e.t : null };
+      const fb = (state[e.agent] || {}).fb;
+      state[e.agent] = { fb, status: e.status === "start" ? "running" : (fb ? "fallback" : "done"), summary: e.status === "start" ? "running…" : e.summary + (fb ? " · fallback used" : ""), t: e.status === "done" ? e.t : null };
       drawStages(state);
     }
     $("stats").innerHTML = `<span>${e.t.toFixed(1)}s</span><span>${calls} model calls</span><span>${tools} MCP calls</span><span>${tokens.toLocaleString()} tokens</span>${hits ? `<span>${hits} replayed</span>` : ""}`;
     if (!["stage", "llm_done", "tool_result"].includes(e.kind))
       $("raw").insertAdjacentHTML("beforeend", `<div class="ev"><span>${e.t.toFixed(1)}s</span><b>${esc(e.agent)}</b><span>${esc(e.summary || e.kind)}</span></div>`);
   };
-  src.addEventListener("end", async () => { src.close(); showBrief(await (await fetch(`/api/runs/${run_id}`)).json()); });
+  src.onerror = () => { src.close(); $("brief").innerHTML = '<div class="note bad">Lost connection to the server. Is <code>triage serve</code> still running?</div>'; };
+  src.addEventListener("end", async () => {
+    src.close();
+    try { showBrief(await getJSON(`/api/runs/${run_id}`)); }
+    catch (err) { $("brief").innerHTML = `<div class="note bad">${esc(err.message)}</div>`; }
+  });
 }
 
 function showBrief({ result: r, error }) {
@@ -183,8 +204,17 @@ function showBrief({ result: r, error }) {
   const inc = r.intel.incumbents.map(i => `<tr><td>${esc(i.name)}</td><td>${i.awards.map(a => esc(a.award_id)).join("<br>")}</td><td class="num">${money(i.total_usd)}</td><td class="why">${esc(i.relevance)}</td></tr>`).join("");
   const brk = r.breaks.map(b => `<tr><td>${esc(b.stage)}</td><td>${esc(b.field)}</td><td class="why">${esc(b.found || "")}</td><td><span class="res ${b.resolution}">${b.resolution.replace(/_/g, " ")}</span></td><td class="why">${esc(b.note)}</td></tr>`).join("");
   const g = r.narrative_grounding, a = r.audit;
+  const missingRows = d.missing.map(m => `<tr><td>${esc(m.replace(/_/g, " "))}</td><td class="num">not scored</td><td>${byPill("model")}</td><td class="why">Model step unavailable</td></tr>`).join("");
+  const notes = [
+    a.cache_hits.length
+      ? `<div class="note replay">Replayed saved Claude outputs for identical inputs (${esc(a.cache_hits.join(", "))}). No API calls, same answer as last time. Tick “Fresh run” to call Claude live.</div>`
+      : r.degraded.length ? "" : `<div class="note live">Live run: every model step called Claude.</div>`,
+    r.degraded.length ? `<div class="note bad">Fallback used for: ${esc(r.degraded.join(", "))}. Those parts come from deterministic code; check the breaks below.</div>` : "",
+    d.recommendation === "needs_review" ? `<div class="note warn">Needs review: the judgment scores are missing, so the system won’t guess a bid decision.</div>` : "",
+    d.borderline ? `<div class="note warn">Borderline: ${d.total} is within 3 points of a threshold (50 or 70). The model-scored lines could move it; a person should look closely.</div>` : "",
+  ].join("");
 
-  $("brief").innerHTML = `
+  $("brief").innerHTML = notes + `
     <div class="verdict">
       <div class="rec ${d.recommendation}">${d.recommendation.replace(/_/g, " ").toUpperCase()}</div>
       <div class="score">${d.total}<small> / 100</small></div>
@@ -193,7 +223,7 @@ function showBrief({ result: r, error }) {
     <div style="font-size:12px;color:var(--soft);margin-top:8px">${esc(f.agency_toptier)} · NAICS ${esc(f.naics)} · set-aside ${esc(f.set_aside_category || "none")} · due ${esc(f.response_deadline)} (${f.days_until_deadline} days)${d.capped ? " · <b style='color:var(--fail)'>capped by a failed gate</b>" : ""}</div>
 
     <h3>Decision breakdown</h3>
-    <table><tr><th>Check</th><th>Result</th><th>By</th><th>Why</th></tr>${gateRows}${lineRows}
+    <table><tr><th>Check</th><th>Result</th><th>By</th><th>Why</th></tr>${gateRows}${lineRows}${missingRows}
       <tr class="total"><td>Total</td><td class="num">${d.total} / 100</td><td>${byPill("code")}</td><td class="why">70+ bid · 50 to 69 bid with teaming · any failed gate caps at 20</td></tr></table>
 
     <h3>Breaks caught by code (${r.breaks.length})</h3>

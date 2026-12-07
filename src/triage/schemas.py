@@ -18,7 +18,7 @@ PersonnelLevel = Literal["none", "public_trust", "secret", "top_secret", "ts_sci
 HostingLevel = Literal[
     "none", "fedramp_low", "fedramp_moderate", "fedramp_high", "il2", "il4", "il5", "il6", "not_stated"
 ]
-Recommendation = Literal["bid", "bid_with_teaming", "no_bid"]
+Recommendation = Literal["bid", "bid_with_teaming", "no_bid", "needs_review"]
 DecidedBy = Literal["code", "model"]
 
 
@@ -188,6 +188,8 @@ class Decision(BaseModel):
     total: int
     capped: bool
     recommendation: Recommendation
+    borderline: bool = False  # total within BORDERLINE points of a threshold: model judgment could flip it
+    missing: list[str] = Field(default_factory=list)  # dimensions that could not be scored
     gaps: list[str]
     teaming_suggestions: list[str]
 

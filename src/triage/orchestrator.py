@@ -76,12 +76,13 @@ class RunResult(BaseModel):
     requirements: RequirementsExtraction
     requirements_grounding: grounding.GroundingReport
     intel: VerifiedIntel
-    model_scores: ModelScores
+    model_scores: ModelScores | None
     decision: Decision
     narrative: Narrative
     narrative_grounding: grounding.GroundingReport
     first_draft_grounding: grounding.GroundingReport
     breaks: list[Break]
+    degraded: list[str]  # model stages that failed and used a deterministic fallback
     revisions: int
     audit: Audit
     elapsed_s: float
@@ -93,12 +94,27 @@ class RunResult(BaseModel):
         return self.facts.notice_id
 
 
+async def _guarded(trace: Trace, stage: str, coro: Any, fallback: Any, breaks: list[Break], degraded: list[str]):
+    """Run a model step. If it still fails after the SDK's retries, use the deterministic fallback,
+    log a break, and keep going. The run never dies because one model call did."""
+    try:
+        return await coro
+    except Exception as exc:  # noqa: BLE001 - any model failure takes the same safe path
+        trace.emit(stage, "fallback", summary=f"{type(exc).__name__}: {str(exc)[:160]}")
+        breaks.append(Break(stage=stage, field="model_step", system_of_record=None, found=type(exc).__name__,
+                            resolution="needs_review",
+                            note=f"Model step failed; used the deterministic fallback. {str(exc)[:200]}"))
+        degraded.append(stage)
+        return fallback()
+
+
 async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | None = None) -> RunResult:
     llm = llm or LLM(trace)
     tools = McpTools(client, trace)
     await tools.load()
     profile = rules.load_profile()
     breaks: list[Break] = []
+    degraded: list[str] = []
 
     # 1 ingest ------------------------------------------------------------
     trace.stage("ingest", "start")
@@ -127,7 +143,10 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
     async def baseline() -> str:
         return await tools.call("orchestrator", "search_awards", baseline_args | {"limit": 15})
 
-    req, baseline_text = await asyncio.gather(extractor.extract(llm, meta, documents), baseline())
+    req, baseline_text = await asyncio.gather(
+        _guarded(trace, "extract", extractor.extract(llm, meta, documents), rules.empty_extraction, breaks, degraded),
+        baseline(),
+    )
     trace.stage("extract", "done", f"{len(req.requirements)} requirements")
 
     # 4 reconcile ---------------------------------------------------------
@@ -140,7 +159,10 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
     # 5 enrich ------------------------------------------------------------
     trace.stage("enrich", "start")
     scope_hint = next((t for pid, t in paragraphs.items() if pid.startswith("desc#")), facts.title)
-    raw_intel = await intel.investigate(llm, tools, meta, scope_hint, baseline_text)
+    raw_intel = await _guarded(
+        trace, "enrich", intel.investigate(llm, tools, meta, scope_hint, baseline_text),
+        lambda: rules.fallback_intel(rules.parse_award_rows(tools.history)), breaks, degraded,
+    )
     verified, intel_breaks = rules.verify_intel(raw_intel, rules.parse_award_rows(tools.history))
     breaks += intel_breaks
     trace.stage("enrich", "done", f"{len(verified.incumbents)} incumbents from {verified.awards_seen} awards, "
@@ -149,17 +171,26 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
     # 6 score -------------------------------------------------------------
     trace.stage("score", "start")
     gate_results = rules.gates(facts, req, profile)
-    code_lines = [rules.compliance_score(req, profile), rules.scale_score(verified, profile)]
-    ms = await judge.judge(llm, req, verified, gate_results, code_lines)
-    model_lines, clamp_breaks = rules.clamp_model_scores(ms)
+    compliance = (rules.not_scored("compliance_readiness", "Not scored: the documents could not be read.")
+                  if "extract" in degraded else rules.compliance_score(req, profile))
+    code_lines = [compliance, rules.scale_score(verified, profile)]
+    ms = None
+    if "extract" not in degraded:  # no requirements means nothing to judge
+        ms = await _guarded(trace, "score", judge.judge(llm, req, verified, gate_results, code_lines),
+                            lambda: None, breaks, degraded)
+    model_lines, clamp_breaks = rules.clamp_model_scores(ms) if ms else ([], [])
     breaks += clamp_breaks
     decision = rules.decide(gate_results, code_lines + model_lines, ms)
-    trace.stage("score", "done", f"{decision.recommendation} ({decision.total}/100)")
+    trace.stage("score", "done", f"{decision.recommendation} ({decision.total}/100)"
+                                 + (", borderline" if decision.borderline else ""))
 
     # 7 write -------------------------------------------------------------
     trace.stage("write", "start")
     known_awards = set(rules.parse_award_rows(tools.history))
-    narrative = await writer.write(llm, facts, documents, req, verified, decision)
+    narrative = await _guarded(
+        trace, "write", writer.write(llm, facts, documents, req, verified, decision),
+        lambda: rules.fallback_narrative(facts, req, verified, decision), breaks, degraded,
+    )
     trace.stage("write", "done", f"{sum(len(getattr(narrative, s)) for s in grounding.SECTIONS)} claims")
 
     # 8 verify ------------------------------------------------------------
@@ -169,7 +200,11 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
     if not report.ok:
         revisions = 1
         trace.emit("verify", "revise", summary=f"{len(report.issues)} unverified claims sent back to the writer")
-        narrative = await writer.revise(llm, facts, documents, req, verified, decision, narrative, report)
+        draft = narrative
+        narrative = await _guarded(
+            trace, "verify", writer.revise(llm, facts, documents, req, verified, decision, draft, report),
+            lambda: draft, breaks, degraded,
+        )
         report = grounding.check_narrative(narrative, paragraphs, known_awards)
         if not report.ok:
             narrative, removed = grounding.strip_failed(narrative, report)
@@ -191,7 +226,7 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
     return RunResult(
         run_id=trace.run_id, facts=facts, opportunity=meta, requirements=req, requirements_grounding=req_report,
         intel=verified, model_scores=ms, decision=decision, narrative=narrative, narrative_grounding=report,
-        first_draft_grounding=first_report, breaks=breaks, revisions=revisions, audit=audit, elapsed_s=trace.elapsed(), cost=trace.cost(),
+        first_draft_grounding=first_report, breaks=breaks, degraded=degraded, revisions=revisions, audit=audit, elapsed_s=trace.elapsed(), cost=trace.cost(),
         events=trace.events,
     )
 

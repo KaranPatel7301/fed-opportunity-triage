@@ -161,3 +161,26 @@ class FakeMessages:
 class FakeAnthropic:
     def __init__(self) -> None:
         self.messages = FakeMessages()
+
+
+class FailingMessages(FakeMessages):
+    """Same as FakeMessages, but the named steps raise like an API outage would."""
+
+    def __init__(self, fail: set[str]) -> None:
+        super().__init__()
+        self.fail = fail
+
+    async def create(self, **kw: Any) -> SimpleNamespace:
+        if "output_config" in kw:
+            props = kw["output_config"]["format"]["schema"]["properties"]
+            step = next(v for k, v in _BY_FIELD.items() if k in props)
+        else:
+            step = "intel"
+        if step in self.fail:
+            raise RuntimeError(f"simulated outage in {step}")
+        return await super().create(**kw)
+
+
+class FailingAnthropic:
+    def __init__(self, fail: set[str]) -> None:
+        self.messages = FailingMessages(fail)

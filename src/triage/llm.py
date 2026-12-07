@@ -113,7 +113,7 @@ class LLM:
     def __init__(self, trace: Trace, client: Any | None = None, cache: bool | None = None, cache_dir: Any = None):
         self.trace = trace
         self.cache_dir = cache_dir or settings.cache_dir / "llm"
-        self.client = client or AsyncAnthropic()
+        self.client = client or AsyncAnthropic(max_retries=4, timeout=180)  # SDK retries 429/5xx with backoff
         self.cache = settings.llm_cache if cache is None else cache
         self.cache_hits: list[str] = []
 

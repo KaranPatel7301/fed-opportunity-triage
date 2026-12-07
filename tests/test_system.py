@@ -150,3 +150,49 @@ async def test_stdio_transport():
     async with orchestrator.connect() as client:
         out = await client.call_tool("get_opportunity", {"notice_id": "DEMO-0001"})
         assert "DEMO-0001" in out.content[0].text
+
+
+# ---------- fallbacks ----------
+async def _run_with_failures(notice: str, fail: set[str]):
+    from fake_llm import FailingAnthropic
+
+    trace = Trace("fail")
+    async with orchestrator.connect(in_process=True) as client:
+        return await orchestrator.triage_one(notice, client, trace, LLM(trace, FailingAnthropic(fail), cache=False))
+
+
+async def test_every_model_step_failing_still_produces_a_safe_brief():
+    r = await _run_with_failures("DEMO-0001", {"req", "intel", "scores", "narrative"})
+    assert r.degraded == ["extract", "enrich", "write"]  # judge is skipped when extraction failed
+    assert r.decision.recommendation == "needs_review"   # never a guess
+    lines = {l.dimension: l for l in r.decision.lines}
+    assert lines["compliance_readiness"].score == 0      # not scored when documents weren't read
+    assert {g.gate: g.status for g in r.decision.gates}["clearance"] == "unknown"
+    assert r.intel.incumbents and r.intel.confidence == "low"  # ranked by award value in code
+    assert r.narrative_grounding.ok                        # template brief is grounded by construction
+    assert all(b.resolution == "needs_review" for b in r.breaks if b.field == "model_step")
+
+
+async def test_gate_failure_still_wins_when_models_are_down():
+    r = await _run_with_failures("DEMO-0002", {"req", "intel", "scores", "narrative"})
+    assert r.decision.recommendation in {"no_bid", "needs_review"}
+    gates = {g.gate: g.status for g in r.decision.gates}
+    assert gates["eligibility"] == "fail" and gates["naics"] == "fail"  # metadata alone is enough
+    assert r.decision.recommendation == "no_bid"
+
+
+async def test_writer_outage_falls_back_to_template():
+    r = await _run_with_failures("DEMO-0001", {"narrative"})
+    assert r.degraded == ["write"] and r.decision.recommendation == "bid"
+    assert "model writer unavailable" in r.narrative.headline and r.narrative_grounding.ok
+
+
+def test_borderline_flag():
+    from triage.schemas import GateResult, ScoreLine
+
+    g = [GateResult(gate="eligibility", status="pass", reasoning="")]
+    ms = ModelScores.model_validate(fake_llm.SCORES | {"competitive_position": {"score": 5, "reasoning": ""}})
+    lines = [ScoreLine(dimension="technical_match", score=71, max_score=40, decided_by="model", reasoning="")]
+    assert rules.decide(g, lines, ms).borderline
+    lines[0].score = 60
+    assert not rules.decide(g, lines, ms).borderline

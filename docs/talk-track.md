@@ -88,6 +88,8 @@ the quality of the writing matters.
 | Model scores outside the rubric | Clamped to range in code, logged as `auto_corrected`. |
 | Writer argues with the decision | The writer gets the decision as input and can't change it; the recommendation shown is the code's. |
 | Two runs give different answers | Replay cache keyed on prompt version and inputs. Rerunning is identical and free; "Fresh run" forces a new call. |
+| Claude is down or a call fails | SDK retries with backoff, then a deterministic fallback for that step, logged as a break. A failed gate still forces no-bid; missing judgment scores give `needs_review`, never a guess. |
+| Score lands right on a threshold | Code flags it as borderline (within 3 points of 50 or 70), so a person looks closer. |
 
 Every one of these has a test that plants the mistake and checks the pipeline catches it
 (`tests/test_system.py::test_pipeline_catches_every_planted_mistake`).
@@ -130,6 +132,20 @@ prompt version, models, every break), and the bid decision staying with a person
 **Cost and latency?** About a minute and 5 model calls per opportunity in my runs. Opus writing
 is the slowest step. A screener on Sonnet filters search results first so deep triage only runs
 where it matters. Replays from cache cost nothing.
+
+**What happens if Claude is down?** Every model step has a fallback that's pure code. Extraction
+fails: gates that need the documents go to "unknown" and the outcome is `needs_review`. Intel fails:
+incumbents are ranked by award value from the baseline search. Writer fails: a template brief is
+built from verified data only. Gates from SAM.gov metadata still work, so an ineligible
+opportunity is still a no-bid even with no model at all. There's a test that turns every model
+step off and checks the result is safe.
+
+**Why isn't this a chatbot?** The user's job is a decision on each opportunity, not a
+conversation. A fixed pipeline gives the same structure every time, an audit trail, and a place
+for every check. A chat box would make the output depend on how someone phrased the question. If
+an analyst wants to ask follow-ups, the MCP server already plugs into Claude Desktop, so they can
+chat over the same data and tools without me building a chat UI. That's the advantage of putting
+the data behind MCP.
 
 **What would you build next?** Labels from a real capture team, a judge-model check on claim
 support, and amendment tracking, since solicitations change after posting.

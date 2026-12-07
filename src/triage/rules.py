@@ -25,6 +25,9 @@ import yaml
 from triage.config import settings
 from triage.schemas import (
     Break,
+    Citation,
+    Claim,
+    Narrative,
     CompetitiveIntel,
     Decision,
     Facts,
@@ -69,6 +72,8 @@ MAX = {"technical_match": 40, "past_performance": 25, "compliance_readiness": 15
        "competitive_position": 10}  # fmt: skip
 GATE_FAIL_CAP = 20
 MIN_DAYS = 10
+THRESHOLDS = (50, 70)  # bid_with_teaming, bid
+BORDERLINE = 3         # points either side of a threshold
 
 
 def load_profile() -> dict[str, Any]:
@@ -264,13 +269,19 @@ def gates(facts: Facts, req: RequirementsExtraction, profile: dict[str, Any]) ->
 
 def compliance_score(req: RequirementsExtraction, profile: dict[str, Any]) -> ScoreLine:
     need, have = req.hosting_level, profile.get("hosting_experience", "none")
-    if need in ("none", "not_stated"):
-        score, why = 15, "No hosting authorization level required."
+    if need == "none":
+        score, why = 15, "Documents say no hosting authorization is required."
+    elif need == "not_stated":
+        score, why = 15, "No hosting authorization level stated in the documents."
     else:
         gap = _rank(HOSTING_ORDER, need) - _rank(HOSTING_ORDER, have)
         score = 15 if gap <= 0 else 6 if gap <= 2 else 2
         why = f"Requires {need}; company has delivered at {have}."
     return ScoreLine(dimension="compliance_readiness", score=score, max_score=15, decided_by="code", reasoning=why)
+
+
+def not_scored(dimension: str, why: str) -> ScoreLine:
+    return ScoreLine(dimension=dimension, score=0, max_score=MAX[dimension], decided_by="code", reasoning=why)
 
 
 def scale_score(intel: VerifiedIntel, profile: dict[str, Any]) -> ScoreLine:
@@ -300,22 +311,81 @@ def clamp_model_scores(ms: ModelScores) -> tuple[list[ScoreLine], list[Break]]:
     return lines, breaks
 
 
-def decide(gate_results: list[GateResult], lines: list[ScoreLine], ms: ModelScores) -> Decision:
+def decide(gate_results: list[GateResult], lines: list[ScoreLine], ms: ModelScores | None) -> Decision:
+    """Total and recommendation, in code. Fails safe: a failed gate is always no_bid, and if the
+    judgment scores are missing the outcome is needs_review, never a guess."""
     total = sum(l.score for l in lines)
     failed = any(g.status == "fail" for g in gate_results)
+    missing = [] if ms else ["technical_match", "past_performance", "competitive_position"]
     capped = failed and total > GATE_FAIL_CAP
     if failed:
         total, rec = min(total, GATE_FAIL_CAP), "no_bid"
-    elif total >= 70:
+    elif missing:
+        rec = "needs_review"
+    elif total >= THRESHOLDS[1]:
         rec = "bid"
-    elif total >= 50:
+    elif total >= THRESHOLDS[0]:
         rec = "bid_with_teaming"
     else:
         rec = "no_bid"
+    borderline = not failed and not missing and any(abs(total - t) <= BORDERLINE for t in THRESHOLDS)
     order = ["technical_match", "past_performance", "compliance_readiness", "scale_and_value", "competitive_position"]
     lines = sorted(lines, key=lambda l: order.index(l.dimension))
     return Decision(gates=gate_results, lines=lines, total=total, capped=capped, recommendation=rec,
-                    gaps=ms.gaps, teaming_suggestions=ms.teaming_suggestions)
+                    borderline=borderline, missing=missing,
+                    gaps=ms.gaps if ms else [], teaming_suggestions=ms.teaming_suggestions if ms else [])
+
+
+# ---------------------------------------------------------------- fallbacks (used when a model step fails)
+
+
+def empty_extraction() -> RequirementsExtraction:
+    """Nothing read from the documents. Clearance and hosting become unknown, so gates go to 'unknown'."""
+    return RequirementsExtraction(
+        scope_summary="", set_aside_text=None, naics=None, response_deadline=None,
+        facility_clearance_level="not_stated", personnel_clearance_level="not_stated", hosting_level="not_stated",
+        evaluation_basis=None, requirements=[], ambiguities=[],
+    )
+
+
+def fallback_intel(rows: dict[str, dict[str, Any]]) -> CompetitiveIntel:
+    """Top recipients by total award value from the baseline search. No judgment, just arithmetic."""
+    by_recipient: dict[str, list[str]] = {}
+    totals: dict[str, float] = {}
+    for aid, row in rows.items():
+        name = row.get("Recipient Name") or "unknown"
+        by_recipient.setdefault(name, []).append(aid)
+        totals[name] = totals.get(name, 0) + float(row.get(_AMOUNT) or 0)
+    top = sorted(totals, key=totals.get, reverse=True)[:3]
+    return CompetitiveIntel(
+        likely_incumbents=[{"name": n, "award_ids": by_recipient[n], "relevance": "Largest recipient in the "
+                            "same agency and NAICS (fallback, not reviewed by the intel agent)"} for n in top],
+        searches_run=["baseline: agency + NAICS"], confidence="low",
+        notes="Intel agent unavailable; incumbents ranked by award value only.",
+    )
+
+
+def fallback_narrative(facts: Facts, req: RequirementsExtraction, intel: VerifiedIntel, d: Decision) -> Narrative:
+    """Template brief built only from verified data, so it passes grounding by construction."""
+    label = d.recommendation.replace("_", " ")
+    failed = [g.gate for g in d.gates if g.status == "fail"]
+    unknown = [g.gate for g in d.gates if g.status == "unknown"]
+    why = (f"failed gate(s): {', '.join(failed)}" if failed else
+           f"judgment scores unavailable{'; unknown gate(s): ' + ', '.join(unknown) if unknown else ''}"
+           if d.missing else f"score {d.total}/100")
+    scope = [Claim(text=r.text, kind="fact", citations=r.citations[:1]) for r in req.requirements[:5]]
+    competition = [Claim(text=f"{i.name} holds related awards worth ${i.total_usd:,.0f} in total.", kind="fact",
+                         award_ids=[a.award_id for a in i.awards]) for i in intel.incumbents[:3]]
+    return Narrative(
+        headline=f"{label.capitalize()} ({why}). Generated from verified data only; model writer unavailable.",
+        scope=scope,
+        fit=[Claim(text=f"{l.dimension.replace('_', ' ').capitalize()}: {l.score}/{l.max_score}. {l.reasoning}",
+                   kind="judgment") for l in d.lines],
+        competition=competition,
+        next_steps=["Have an analyst read the solicitation and confirm the gates marked unknown."] if unknown
+        or d.missing else ["Review the cited requirements and decide whether to pursue."],
+        open_questions=list(req.ambiguities),
+    )
 
 
 def skill_text() -> str:
