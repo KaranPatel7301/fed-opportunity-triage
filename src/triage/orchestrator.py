@@ -200,7 +200,7 @@ def render_markdown(r: RunResult) -> str:
     for s in m.sections:
         lines.append(f"## {s.title}")
         for c in s.claims:
-            refs = [c_.paragraph_id for c_ in c.citations] + c.award_ids
+            refs = list(dict.fromkeys([c_.paragraph_id for c_ in c.citations] + c.award_ids))
             tag = f" _[{', '.join(refs)}]_" if refs else ""
             lines.append(f"- {c.text}{tag}")
         lines.append("")

@@ -101,7 +101,8 @@ function showResult({ result, error }) {
   const m = result.memo, g = result.memo_grounding, f = result.fit;
   const gates = f.gates.map(x => `<span>${x.status === "pass" ? "✓" : x.status === "fail" ? "✗" : "?"} ${esc(x.gate)}</span>`).join("");
   const sections = m.sections.map(s => `<h3>${esc(s.title)}</h3><ul>${s.claims.map(c => {
-    const cites = c.citations.map(x => `<span class="cite" data-tip="${esc(x.paragraph_id + ': “' + x.quote + '”')}">${esc(x.paragraph_id)}</span>`).join("");
+    const seen = new Set();
+    const cites = c.citations.filter(x => !seen.has(x.paragraph_id + x.quote) && seen.add(x.paragraph_id + x.quote)).map(x => `<span class="cite" data-tip="${esc(x.paragraph_id + ': “' + x.quote + '”')}">${esc(x.paragraph_id)}</span>`).join("");
     const aw = c.award_ids.map(a => `<span class="cite award" data-tip="${esc(awards[a] || a)}">${esc(a)}</span>`).join("");
     return `<li class="${c.kind === "judgment" ? "judg" : ""}">${esc(c.text)}${cites}${aw}</li>`;
   }).join("")}</ul>`).join("");

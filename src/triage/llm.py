@@ -120,6 +120,7 @@ class LLM:
             input_tokens=resp.usage.input_tokens,
             output_tokens=resp.usage.output_tokens,
             stop_reason=resp.stop_reason,
+            summary=f"{resp.usage.input_tokens} in / {resp.usage.output_tokens} out",
         )
         return resp
 
