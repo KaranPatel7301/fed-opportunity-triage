@@ -10,8 +10,7 @@ cited bid/no-bid brief for a capture team. Built on Claude and the Model Context
 Capture and business development teams at federal contractors check SAM.gov every day. Most
 notices are a quick no, but finding the few worth pursuing means opening the solicitation,
 reading a 40-page PWS for clearance, set-aside, and hosting requirements, and then looking up
-who has the work today. That first-pass triage takes an analyst roughly an hour per serious
-opportunity, and it is the same reading every time.
+who has the work today. That first pass is the same reading every time, for every notice.
 
 **Users:** capture managers and BD analysts at small and mid-size federal contractors.
 **Output:** a one-screen brief with a recommendation, the hard constraints, fit gaps, likely

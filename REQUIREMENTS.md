@@ -17,9 +17,9 @@ Source: invite from Aditi Joyce (Accenture Federal Services), received 12/7/2026
 ## What the interview needs (60 min)
 
 **Part 1, 15 min: present.** Mostly live demo, code walkthrough, architecture. Slides optional.
-- [ ] Problem, users, expected impact (2 to 3 slides max, or one page in the README)
+- [x] Problem, users, expected impact: 4-slide deck drafted (impact and eval numbers are `[__]` placeholders until the live eval run)
 - [ ] Live demo: UI run on a real SAM.gov opportunity, trace streaming, cited memo
-- [ ] Architecture diagram (`docs/architecture.md`)
+- [x] Architecture diagram (`docs/architecture.md`, and slide 3)
 - [ ] Code walkthrough path: `mcp_server.py` -> `orchestrator.py` -> `llm.py` -> `grounding.py`
 - [ ] Explain model choices: Sonnet for extraction and tool loops, Opus for the memo
 
@@ -39,6 +39,6 @@ Source: invite from Aditi Joyce (Accenture Federal Services), received 12/7/2026
 - [ ] Add `ANTHROPIC_API_KEY` and `SAM_API_KEY` to `.env`, run `TRIAGE_MODE=live triage scan --naics 541512`
 - [ ] Cache 10 to 15 real opportunities, then switch back to offline mode for the demo
 - [ ] Hand-label those opportunities in `evals/labels.jsonl` and run `python evals/run_evals.py` (harness done; `--fake` checks it without an API key)
-- [ ] Architecture diagram and 2 to 3 slides
+- [x] Architecture diagram and slides
 - [ ] Rehearse the 15 minutes twice, out loud, with a timer
 - [ ] Push final code, email Aditi
