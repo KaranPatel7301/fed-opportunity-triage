@@ -25,17 +25,23 @@ class Document(BaseModel):
     title: str
     paragraphs: list[Paragraph]
 
-    def render(self, max_chars: int = 60_000) -> str:
-        """Text the model sees: each paragraph prefixed with its id."""
-        out, used = [], 0
-        for p in self.paragraphs:
+    def render(self, start: int = 1, max_paragraphs: int | None = None, max_chars: int = 40_000) -> str:
+        """One page of the document, each paragraph prefixed with its id. Never truncates silently:
+        if the page stops before the end, the last line says where the next page starts."""
+        total = len(self.paragraphs)
+        start = max(1, start)
+        stop = total if max_paragraphs is None else min(total, start - 1 + max_paragraphs)
+        out, used, end = [], 0, start - 1
+        for p in self.paragraphs[start - 1 : stop]:
             line = f"[{p.id}] {p.text}"
-            if used + len(line) > max_chars:
-                out.append(f"[{self.doc_id}#truncated] ...")
+            if out and used + len(line) > max_chars:
                 break
             out.append(line)
             used += len(line)
-        return f"### {self.title} ({self.doc_id})\n" + "\n".join(out)
+            end += 1
+        head = f"### {self.title} ({self.doc_id}) paragraphs {start}-{end} of {total}"
+        tail = [f"[{self.doc_id}#more] next start={end + 1}"] if end < total else []
+        return "\n".join([head, *out, *tail])
 
 
 def _clean(text: str) -> str:

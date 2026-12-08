@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 from mcp import Client
 
@@ -10,6 +11,9 @@ from triage.llm import LLM, strict_schema
 from triage.mcp_server import server
 from triage.schemas import CompetitiveIntel, ModelScores, Narrative, RequirementsExtraction
 from triage.trace import Trace
+
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def fake_llm_for(trace: Trace) -> LLM:
@@ -467,3 +471,141 @@ async def test_detail_counts_loaded_attachments():
     async with Client(server) as c:
         opp = json.loads((await c.call_tool("get_opportunity", {"notice_id": "DEMO-0001"})).content[0].text)
     assert opp["attachments"] == 1
+
+
+# ---------- evidence: gate fields bound to exact clauses ----------
+def test_quote_match_is_exact_on_numbers_and_negation():
+    para = "The Contractor shall deliver the transition plan within 90 days of award. A clearance is not required."
+    assert quote_found("within 90 days of award", para)
+    assert quote_found("deliver the transition plan within 90 days", para.replace(" ", "  "))  # whitespace only
+    assert not quote_found("within 30 days of award", para)    # 30/90 mismatch
+    assert not quote_found("90 days", "within 190 days")         # numbers match on whole words
+    assert not quote_found("a clearance is required", para)     # negation preserved
+    assert not quote_found("A clearance is ... required", para)  # ellipsis may not skip a negation
+
+
+def test_requirement_with_wrong_number_is_dropped():
+    paragraphs = {"pws#p3": "Deliver the transition plan within 90 days of award."}
+    req = RequirementsExtraction.model_validate(fake_llm.REQUIREMENTS | {"requirements": [
+        {"id": "R1", "category": "schedule", "text": "Transition plan within 30 days.",
+         "citations": [{"paragraph_id": "pws#p3", "quote": "within 30 days of award"}]}]})
+    from triage.agents.grounding import check_extraction
+
+    kept, _, breaks = check_extraction(req, paragraphs)
+    assert kept.requirements == [] and ("reconcile", "requirement R1") in {(b.stage, b.field) for b in breaks}
+
+
+async def test_unsupported_clearance_becomes_unknown_but_valid_requirements_stay(monkeypatch):
+    # The clause is real (Tier 2), but it does not say Secret. Technical requirements are fine.
+    monkeypatch.setattr(fake_llm, "REQUIREMENTS", fake_llm.REQUIREMENTS | {
+        "personnel_clearance_level": "secret",
+        "personnel_clearance_evidence": fake_llm.c("pws#p8", "favorably adjudicated Tier 2 (Moderate Risk) background investigation"),
+    })
+    trace = Trace("evidence")
+    async with orchestrator.connect(in_process=True) as client:
+        r = await orchestrator.triage_one("DEMO-0001", client, trace, fake_llm_for(trace))
+    assert r.requirements.personnel_clearance_level == "not_stated"          # downgraded, not trusted
+    assert any(b.field == "personnel_clearance_level" and b.resolution == "removed" for b in r.breaks)
+    assert [x.id for x in r.requirements.requirements] == ["R1", "R2", "R3"]  # valid requirements kept
+    gate = {g.gate: g for g in r.decision.gates}["clearance"]
+    assert gate.status == "unknown"                                           # facility rule can't apply either
+    assert r.decision.recommendation == "needs_review"                        # unresolved gate, bid still possible
+    assert r.decision.open_items and "clearance" in r.decision.open_items[0]
+
+
+def test_gate_clauses_carry_through_to_gates():
+    req = RequirementsExtraction.model_validate(fake_llm.REQUIREMENTS)
+    from triage.agents.grounding import check_extraction
+
+    paragraphs = {"pws#p8": open(ROOT / "fixtures/attachments/DEMO-0001/PWS.txt").read().split("\n\n")[7],
+                  "pws#p4": "x", "pws#p5": "detect, classify, and route record-level mismatches",
+                  "pws#p3": "y"}
+    req, _, breaks = check_extraction(req, paragraphs)
+    assert not [b for b in breaks if b.field.endswith("_level")]
+    facts = rules.normalize(json.load(open(ROOT / "fixtures/opportunities/DEMO-0001.json")))
+    clr = {g.gate: g for g in rules.gates(facts, req, rules.load_profile())}["clearance"]
+    assert clr.status == "pass" and {c.paragraph_id for c in clr.citations} == {"pws#p8"}
+    line = rules.compliance_score(req, rules.load_profile())
+    assert line.known and line.citations[0].quote.endswith("FedRAMP High")
+
+
+def test_unstated_hosting_is_unknown_and_unstated_facility_follows_personnel():
+    base = RequirementsExtraction.model_validate(fake_llm.REQUIREMENTS)
+    profile = rules.load_profile()
+    line = rules.compliance_score(base.model_copy(update={"hosting_level": "not_stated", "hosting_evidence": None}), profile)
+    assert line.known is False and line.score == 0
+    facts = rules.normalize(json.load(open(ROOT / "fixtures/opportunities/DEMO-0001.json")))
+    unstated_f = base.model_copy(update={"facility_clearance_level": "not_stated", "facility_clearance_evidence": None})
+    assert {g.gate: g.status for g in rules.gates(facts, unstated_f, profile)}["clearance"] == "pass"
+    both = unstated_f.model_copy(update={"personnel_clearance_level": "not_stated", "personnel_clearance_evidence": None})
+    assert {g.gate: g.status for g in rules.gates(facts, both, profile)}["clearance"] == "unknown"
+
+
+def test_gate_policy_failed_forces_no_bid_unresolved_forces_review():
+    from triage.schemas import GateResult, ScoreLine
+
+    def lines(known=True):
+        return [ScoreLine(dimension=d, score=s, max_score=rules.MAX[d], decided_by="code", reasoning="",
+                          known=known or d != "scale_and_value")
+                for d, s in (("technical_match", 36), ("past_performance", 14), ("compliance_readiness", 15),
+                             ("scale_and_value", 10), ("competitive_position", 10))]
+
+    ok = GateResult(gate="eligibility", status="pass", reasoning="")
+    unknown = GateResult(gate="clearance", status="unknown", reasoning="not stated")
+    failed = GateResult(gate="naics", status="fail", reasoning="not registered")
+    assert rules.decide([ok], lines()).recommendation == "bid"
+    assert rules.decide([ok, unknown], lines()).recommendation == "needs_review"
+    d = rules.decide([ok, unknown, failed], lines(known=False))
+    assert d.recommendation == "no_bid" and d.total == d.total_max == 20 and d.capped
+    low = [l.model_copy(update={"score": 0}) for l in lines()]
+    assert rules.decide([ok, unknown], low).recommendation == "no_bid"  # can't reach a bid even if resolved
+
+
+async def test_clause_late_in_a_long_document_is_read(monkeypatch):
+    from triage import mcp_server
+    from triage.data.documents import to_document
+    from triage.llm import McpTools
+
+    body = "\n\n".join(f"Paragraph {i}: routine contract language for section {i}." for i in range(1, 500))
+    doc = to_document("pws", "PWS", body + "\n\nContractor personnel shall hold an active SECRET clearance.")
+    monkeypatch.setitem(mcp_server._FETCHED, "LONG-1", ({"pws": doc}, ()))
+    trace = Trace("long")
+    async with orchestrator.connect(in_process=True) as client:
+        tools = McpTools(client, trace)
+        await tools.load()
+        pages, breaks = await orchestrator.read_documents(tools, "LONG-1", [{"doc_id": "pws", "paragraphs": 500}])
+        assert len(pages) == 4 and not breaks                      # 150 per page, all four read
+        assert "[pws#p500] Contractor personnel shall hold an active SECRET clearance." in "\n".join(pages)
+
+        pages, breaks = await orchestrator.read_documents(tools, "LONG-1", [{"doc_id": "pws", "paragraphs": 500}],
+                                                          budget=5_000)
+        assert breaks and breaks[0].field == "document coverage" and "of 500" in breaks[0].found
+        assert "were not read" in pages[-1]                         # the extractor is told, too
+
+
+def test_partial_attachment_download_is_retried_and_reported(tmp_path):
+    from triage.data.sam import SamClient
+
+    calls: list[str] = []
+    outage = {"b"}
+
+    def get(link):
+        calls.append(link)
+        if link in outage:
+            raise ConnectionError("timeout")
+        return type("R", (), {"headers": {"content-disposition": f'attachment; filename="{link}.txt"'},
+                              "content": b"text"})()
+
+    sam = SamClient.__new__(SamClient)
+    sam._get = get
+    problems = sam._download_attachments(["a", "b", "c"], tmp_path, max_files=4)
+    assert calls == ["a", "b", "c"] and len(problems) == 1 and "will retry" in problems[0]
+
+    calls.clear()
+    problems = sam._download_attachments(["a", "b", "c"], tmp_path, max_files=4)
+    assert calls == ["b"] and len(problems) == 1                 # only the failure is retried, still reported
+
+    outage.clear()
+    calls.clear()
+    assert sam._download_attachments(["a", "b", "c"], tmp_path, max_files=4) == [] and calls == ["b"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["_manifest.json", "a.txt", "b.txt", "c.txt"]

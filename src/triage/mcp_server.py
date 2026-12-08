@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import logging
-from functools import lru_cache
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -39,10 +38,19 @@ sam = SamClient()
 spending = UsaSpendingClient()
 
 
-@lru_cache(maxsize=64)
+_FETCHED: dict[str, Any] = {}
+
+
 def _fetch(notice_id: str):
+    """Documents for a notice. Complete fetches are kept for the life of the server; a fetch with
+    problems is not, so the next call retries whatever failed (see SamClient.get_documents)."""
+    if notice_id in _FETCHED:
+        return _FETCHED[notice_id]
     docs, problems = sam.get_documents(notice_id)
-    return {d.doc_id: d for d in docs}, tuple(problems)
+    out = ({d.doc_id: d for d in docs}, tuple(problems))
+    if not problems:
+        _FETCHED[notice_id] = out
+    return out
 
 
 def _docs(notice_id: str):
@@ -119,15 +127,15 @@ def get_opportunity(notice_id: str) -> dict[str, Any]:
 
 
 @server.tool()
-def read_document(notice_id: str, doc_id: str, start: int = 1, max_paragraphs: int = 400) -> str:
-    """Read an opportunity document as numbered paragraphs ([doc#pN] text). Use start and
-    max_paragraphs to page through long documents."""
+def read_document(notice_id: str, doc_id: str, start: int = 1, max_paragraphs: int = 150) -> str:
+    """Read one page of an opportunity document as numbered paragraphs ([doc#pN] text). The
+    first line gives the paragraph range and total; if more remains, the last line is
+    "[doc#more] next start=N". Call again with that start to keep reading."""
     try:
         doc = _docs(notice_id)[doc_id]
     except Exception:  # noqa: BLE001
         return json.dumps({"error": "unknown doc_id", "available": list(_docs(notice_id))})
-    sub = doc.model_copy(update={"paragraphs": doc.paragraphs[start - 1 : start - 1 + max_paragraphs]})
-    return sub.render()
+    return doc.render(start=start, max_paragraphs=max_paragraphs)
 
 
 @server.tool()

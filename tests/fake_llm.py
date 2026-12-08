@@ -41,8 +41,11 @@ REQUIREMENTS = {
     "naics": "541512",
     "response_deadline": "2027-01-08",
     "facility_clearance_level": "none",
+    "facility_clearance_evidence": c("pws#p8", "No facility clearance is required."),
     "personnel_clearance_level": "public_trust",
+    "personnel_clearance_evidence": c("pws#p8", "favorably adjudicated Tier 2 (Moderate Risk) background investigation"),
     "hosting_level": "fedramp_high",
+    "hosting_evidence": c("pws#p8", "All systems shall operate within the VA Enterprise Cloud at FedRAMP High"),
     "evaluation_basis": "Best value; technical approach significantly more important than price",
     "requirements": [
         {"id": "R1", "category": "technical", "text": "Automate record-level reconciliation with a full audit trail.",
@@ -95,7 +98,11 @@ def narrative(bad: bool) -> dict[str, Any]:
 REQUIREMENTS_2 = {
     "scope_summary": "Army wants structured cabling and fiber installed in a SCIF at Redstone Arsenal.",
     "set_aside_text": "8(a) Set-Aside", "naics": "238210", "response_deadline": "2027-01-22",
-    "facility_clearance_level": "top_secret", "personnel_clearance_level": "ts_sci", "hosting_level": "none",
+    "facility_clearance_level": "top_secret",
+    "facility_clearance_evidence": c("sow#p3", "The Contractor shall possess a TOP SECRET Facility Clearance (FCL)"),
+    "personnel_clearance_level": "ts_sci",
+    "personnel_clearance_evidence": c("sow#p3", "All personnel performing on-site work shall hold an active TS/SCI clearance."),
+    "hosting_level": "not_stated", "hosting_evidence": None,
     "evaluation_basis": None,
     "requirements": [
         {"id": "R1", "category": "security", "text": "TOP SECRET facility clearance at award.",

@@ -24,7 +24,7 @@ DecidedBy = Literal["code", "model"]
 
 class Citation(BaseModel):
     paragraph_id: str = Field(description="Paragraph id exactly as shown, e.g. 'pws#p7'")
-    quote: str = Field(description="Short verbatim excerpt (under 30 words) copied from that paragraph")
+    quote: str = Field(description="Short verbatim clause (under 30 words) copied from that paragraph")
 
 
 # =================== model outputs ===================
@@ -43,10 +43,19 @@ class RequirementsExtraction(BaseModel):
     naics: str | None = Field(description="6-digit NAICS code if the documents state one")
     response_deadline: str | None = Field(description="Response deadline as YYYY-MM-DD if stated")
     facility_clearance_level: FacilityLevel
+    facility_clearance_evidence: Citation | None = Field(
+        default=None, description="The clause that states the facility clearance level (or says none is "
+                                  "required). Null only when not_stated.")
     personnel_clearance_level: PersonnelLevel = Field(
         description="Highest personnel level required. Tier 1/2 or public trust investigations = public_trust"
     )
+    personnel_clearance_evidence: Citation | None = Field(
+        default=None, description="The clause that states the personnel clearance or investigation level. "
+                                  "Null only when not_stated.")
     hosting_level: HostingLevel = Field(description="Required cloud authorization level, if any")
+    hosting_evidence: Citation | None = Field(
+        default=None, description="The clause that states the hosting authorization (FedRAMP or impact level), "
+                                  "or says none is required. Null only when not_stated.")
     evaluation_basis: str | None = Field(description="e.g. LPTA or best value, plus what matters most")
     requirements: list[Requirement]
     ambiguities: list[str] = Field(default_factory=list, description="Things to ask the contracting officer")
@@ -207,6 +216,7 @@ class ScoreLine(BaseModel):
     decided_by: DecidedBy
     reasoning: str
     requirement_ids: list[str] = Field(default_factory=list)
+    citations: list[Citation] = Field(default_factory=list)  # source clauses behind a code-decided line
     known: bool = True  # False: the data was missing; score is 0 and the decision uses bounds
 
 

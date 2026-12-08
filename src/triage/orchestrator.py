@@ -48,6 +48,40 @@ from triage.schemas import (
 from triage.trace import Trace
 
 PARA_LINE = re.compile(r"^\[([^\]]+#p\d+)\] (.*)$", re.M)
+PAGE_HEAD = re.compile(r"^### .* paragraphs (\d+)-(\d+) of (\d+)$", re.M)
+NEXT_PAGE = re.compile(r"^\[[^\]]+#more\] next start=(\d+)$", re.M)
+MAX_DOC_CHARS = 160_000  # document text sent to the extractor, across all documents (~40k tokens)
+
+
+async def read_documents(
+    tools: McpTools, notice_id: str, docs: list[dict[str, Any]], budget: int = MAX_DOC_CHARS
+) -> tuple[list[str], list[Break]]:
+    """Page through every document until the budget runs out. Whatever isn't read is named in a
+    break and in the text the extractor sees, so a clause on page 9 is either read or reported."""
+    pages: list[str] = []
+    breaks: list[Break] = []
+    used = 0
+    for d in docs:
+        start, total = 1, d.get("paragraphs")
+        while True:
+            if used >= budget:
+                gap = f"{d['doc_id']} paragraphs {start}-{total or '?'} of {total or '?'}"
+                pages.append(f"[NOTE: {gap} were not read (input limit). Treat anything there as unknown.]")
+                breaks.append(Break(stage="ingest", field="document coverage", system_of_record=None, found=gap,
+                                    resolution="needs_review", note="Not read within the input limit; "
+                                    "requirements stated only there are unknown."))
+                break
+            page = await tools.call("orchestrator", "read_document",
+                                    {"notice_id": notice_id, "doc_id": d["doc_id"], "start": start})
+            pages.append(page)
+            used += len(page)
+            if head := PAGE_HEAD.search(page):
+                total = int(head.group(3))
+            nxt = NEXT_PAGE.search(page)
+            if not nxt:
+                break
+            start = int(nxt.group(1))
+    return pages, breaks
 
 STAGES = [
     ("ingest", "code"), ("normalize", "code"), ("extract", "model"), ("reconcile", "code"),
@@ -125,10 +159,8 @@ async def triage_one(
     opp = await tools.call_json("orchestrator", "get_opportunity", {"notice_id": notice_id})
     if "error" in opp:
         raise RuntimeError(f"{opp['error']}: {opp['detail']}")
-    doc_texts = [
-        await tools.call("orchestrator", "read_document", {"notice_id": notice_id, "doc_id": d["doc_id"]})
-        for d in opp["documents"]
-    ]
+    doc_texts, coverage_breaks = await read_documents(tools, notice_id, opp["documents"])
+    breaks += coverage_breaks
     documents = "\n\n".join(doc_texts)
     paragraphs = {pid: text for t in doc_texts for pid, text in PARA_LINE.findall(t)}
     meta = {k: v for k, v in opp.items() if k not in ("documents", "documentProblems")}
@@ -315,7 +347,8 @@ def render_markdown(r: RunResult) -> str:
         f"`{f.notice_id}` · {f.agency_toptier} · NAICS {f.naics} · due {f.response_deadline} "
         f"({f.days_until_deadline} days)",
         "",
-        f"**{d.recommendation.upper().replace('_', ' ')} · {d.total}/100**"
+        f"**{d.recommendation.upper().replace('_', ' ')} · "
+        f"{d.total if getattr(d, 'total_max', None) in (None, d.total) else f'{d.total} to {d.total_max}'}/100**"
         + (" (capped by a failed gate)" if d.capped else ""),
         n.headline,
         "",
@@ -324,9 +357,13 @@ def render_markdown(r: RunResult) -> str:
         "|---|---|---|---|",
     ]
     L += [f"| Gate: {g.gate} | {g.status} | code | {g.reasoning} |" for g in d.gates]
-    L += [f"| {l.dimension.replace('_', ' ')} | {l.score}/{l.max_score} | {l.decided_by} | {l.reasoning} |"
-          for l in d.lines]
-    L += [f"| **Total** | **{d.total}/100** | code | 70+ bid, 50 to 69 bid with teaming |", ""]
+    L += [f"| {l.dimension.replace('_', ' ')} | "
+          f"{f'{l.score}/{l.max_score}' if getattr(l, 'known', True) else f'unknown (0 to {l.max_score})'} | "
+          f"{l.decided_by} | {l.reasoning} |" for l in d.lines]
+    hi = getattr(d, "total_max", None)
+    span = f"{d.total} to {hi}" if hi not in (None, d.total) else f"{d.total}"
+    L += [f"| **Total** | **{span}/100** | code | 70+ bid, 50 to 69 bid with teaming; "
+          "unknown inputs give a range |", ""]
     L += ["## Hard constraints",
           f"- Set-aside: {f.set_aside_category or 'none'} (SAM code {f.set_aside_code or 'none'})",
           f"- Facility clearance: {r.requirements.facility_clearance_level}; personnel: "

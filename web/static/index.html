@@ -353,6 +353,7 @@ function summarize(r) {
   }
   if (d.recommendation === "needs_review") {
     const open = unknown.map(g => `<b>${GATE_LABEL[g.gate]}</b>: ${esc(g.reasoning)}${gateEvidence(g)}`);
+    (d.open_items || []).filter(t => t.startsWith("score could be")).forEach(t => open.push(`<b>Score</b>: ${esc(t)}`));
     r.breaks.filter(b => b.resolution === "needs_review").forEach(b => open.push(`<b>${esc(b.field === "model_step" ? `${b.stage[0].toUpperCase()}${b.stage.slice(1)} step` : human(b.field))}</b>: ${esc(b.note)}`));
     return { lead: "Needs review: no recommendation until these are resolved.", items: open.length ? open : ["The judgment scores could not be produced."] };
   }
@@ -360,11 +361,13 @@ function summarize(r) {
   const reqCites = ids => ids.map(i => reqs[i]).filter(Boolean).slice(0, 3).map(x => x.citations[0]).filter(Boolean).map(citeBtn).join("");
   // requirements behind a code-scored line, found by what the line measures
   const PATTERNS = { compliance_readiness: /fedramp|impact level|\bil[2-6]\b|authorization|ato\b|hosting|cloud/i };
-  const linked = l => l.requirement_ids && l.requirement_ids.length ? reqCites(l.requirement_ids)
+  const linked = l => (l.citations || []).length ? l.citations.map(citeBtn).join("")
+    : l.requirement_ids && l.requirement_ids.length ? reqCites(l.requirement_ids)
     : PATTERNS[l.dimension] ? r.requirements.requirements.filter(x => PATTERNS[l.dimension].test(x.text)).slice(0, 2).map(x => citeBtn(x.citations[0])).join("") : "";
-  const line = (label, l) => `<b>${label}</b>: ${esc(human(l.dimension))} ${l.score}/${l.max_score} <span class="vs" title="${esc(l.reasoning)}">· ${esc(short(l.reasoning))}</span>${linked(l)}`;
+  const pts = l => l.known === false ? "unknown" : `${l.score}/${l.max_score}`;
+  const line = (label, l) => `<b>${label}</b>: ${esc(human(l.dimension))} ${pts(l)} <span class="vs" title="${esc(l.reasoning)}">· ${esc(short(l.reasoning))}</span>${linked(l)}`;
   const tech = d.lines.find(l => l.dimension === "technical_match");
-  const gap = [...d.lines].sort((a, b) => a.score / a.max_score - b.score / b.max_score)[0];
+  const gap = [...d.lines].filter(l => l.known !== false).sort((a, b) => a.score / a.max_score - b.score / b.max_score)[0];
   const items = [];
   if (tech) items.push(line("Fit", tech));
   if (gap && gap !== tech) items.push(line("Biggest gap", gap));
@@ -391,7 +394,7 @@ function showBrief({ result: r, error }, o) {
   const segs = d.lines.map(l => `<span class="${l.decided_by}" style="width:${l.score}%" title="${esc(l.dimension)} ${l.score}/${l.max_score}"></span>`).join("");
   const st = g => g.status === "pass" ? "✓ pass" : g.status === "fail" ? "✗ fail" : "? unknown";
   const gateRows = d.gates.map(g => `<tr><td>Gate: ${esc(g.gate)}</td><td class="st ${g.status}">${st(g)}</td><td>${byPill("code")}</td><td class="why">${esc(g.reasoning)}${gateEvidence(g)}</td></tr>`).join("");
-  const lineRows = d.lines.map(l => `<tr><td>${esc(human(l.dimension))}</td><td class="num">${l.score} / ${l.max_score}</td><td>${byPill(l.decided_by)}</td><td class="why">${esc(l.reasoning)}</td></tr>`).join("");
+  const lineRows = d.lines.map(l => `<tr><td>${esc(human(l.dimension))}</td><td class="num">${l.known === false ? `unknown (0 to ${l.max_score})` : `${l.score} / ${l.max_score}`}</td><td>${byPill(l.decided_by)}</td><td class="why">${esc(l.reasoning)}</td></tr>`).join("");
   const missingRows = d.missing.map(m => `<tr><td>${esc(human(m))}</td><td class="num">not scored</td><td>${byPill("model")}</td><td class="why">Not enough to judge</td></tr>`).join("");
   const LBL = {same_work: "same work", adjacent: "adjacent", unknown: "unreviewed lead"};
   const awardRows = [...r.intel.incumbents, ...(r.intel.adjacent || []), ...(r.intel.leads || [])].flatMap(i =>

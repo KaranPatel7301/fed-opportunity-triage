@@ -79,7 +79,7 @@ class SamClient:
         """Attachment files already on disk (bundled for fixtures, downloaded for real notices)."""
         for d in (self.fixtures / "attachments" / notice_id, settings.cache_dir / "sam" / "attachments" / notice_id):
             if d.exists():
-                return sum(1 for p in d.iterdir() if p.is_file())
+                return len(_attachment_files(d))
         return 0
 
     def _fixture_opps(self) -> list[dict[str, Any]]:
@@ -203,9 +203,9 @@ class SamClient:
             docs.append(to_document("desc", "Notice description", desc))
 
         folder = self._attachment_dir(notice_id)
-        if not any(folder.glob("*")) and opp.get("resourceLinks"):
+        if opp.get("resourceLinks"):
             problems += self._download_attachments(opp["resourceLinks"], folder)
-        for i, f in enumerate(sorted(p for p in folder.glob("*") if p.is_file()), 1):
+        for i, f in enumerate(_attachment_files(folder), 1):
             doc_id = re.sub(r"[^a-z0-9]+", "-", f.stem.lower()).strip("-")[:24] or f"att{i}"
             try:
                 doc = to_document(doc_id, f.name, extract_text(f.name, f.read_bytes()))
@@ -241,21 +241,50 @@ class SamClient:
         return html_to_text(hit)
 
     def _download_attachments(self, links: list[str], folder: Path, max_files: int = 4) -> list[str]:
-        """Download up to max_files attachments (each costs quota). Returns problems, never raises."""
-        problems = []
-        for i, link in enumerate(links[:max_files], 1):
+        """Fetch attachments that aren't on disk yet, up to max_files per call (each costs quota).
+
+        _manifest.json records each link as ok or failed, so a partial download is remembered
+        across runs: the next run retries only the failures, and keeps reporting what is
+        still missing until it arrives. Returns problems, never raises."""
+        mpath = folder / MANIFEST
+        try:
+            manifest = json.loads(mpath.read_text())
+        except (OSError, ValueError):
+            # no manifest: a folder that already has files predates tracking; treat it as complete
+            manifest = {} if not _attachment_files(folder) else {l: {"status": "ok"} for l in links}
+        problems, tried = [], 0
+        for i, link in enumerate(links, 1):
+            if manifest.get(link, {}).get("status") == "ok":
+                continue
+            if tried >= max_files:
+                manifest.setdefault(link, {"status": "pending"})
+                continue
+            tried += 1
             try:
                 resp = self._get(link)
+                disp = resp.headers.get("content-disposition", "")
+                m = re.search(r'filename="?([^";]+)', disp)
+                name = Path(m.group(1)).name.lstrip("_") if m else f"attachment-{i}.pdf"
+                (folder / name).write_bytes(resp.content)
+                manifest[link] = {"status": "ok", "file": name}
             except Exception as exc:  # noqa: BLE001
-                problems.append(f"attachment {i}: {type(exc).__name__}: {str(exc)[:120]}")
-                continue
-            disp = resp.headers.get("content-disposition", "")
-            m = re.search(r'filename="?([^";]+)', disp)
-            name = Path(m.group(1)).name if m else f"attachment-{i}.pdf"
-            (folder / name).write_bytes(resp.content)
-        if len(links) > max_files:
-            problems.append(f"{len(links) - max_files} more attachments not downloaded (quota)")
+                manifest[link] = {"status": "failed", "error": f"{type(exc).__name__}: {str(exc)[:120]}"}
+        mpath.write_text(json.dumps(manifest, indent=1))
+        for i, link in enumerate(links, 1):
+            st = manifest.get(link, {})
+            if st.get("status") == "failed":
+                problems.append(f"attachment {i}: {st['error']} (will retry next run)")
+            elif st.get("status") == "pending":
+                problems.append(f"attachment {i}: not downloaded yet (per-run limit {max_files}; next run continues)")
         return problems
+
+
+MANIFEST = "_manifest.json"
+
+
+def _attachment_files(folder: Path) -> list[Path]:
+    """Attachment files in a folder, skipping our own bookkeeping files (leading underscore)."""
+    return sorted(p for p in folder.glob("*") if p.is_file() and not p.name.startswith("_"))
 
 
 def deadline_days(opp: dict[str, Any]) -> int | None:

@@ -69,6 +69,7 @@ SET_ASIDE_PHRASES = [
 
 FACILITY_ORDER = ["none", "confidential", "secret", "top_secret"]
 PERSONNEL_ORDER = ["none", "public_trust", "secret", "top_secret", "ts_sci"]
+UNCLASSIFIED = {"none", "public_trust"}
 HOSTING_ORDER = ["none", "fedramp_low", "il2", "fedramp_moderate", "il4", "fedramp_high", "il5", "il6"]
 
 MAX = {"technical_match": 40, "past_performance": 25, "compliance_readiness": 15, "scale_and_value": 10,
@@ -312,9 +313,12 @@ def gates(facts: Facts, req: RequirementsExtraction, profile: dict[str, Any]) ->
 
     need_f, have_f = req.facility_clearance_level, profile.get("facility_clearance", "none")
     need_p, have_p = req.personnel_clearance_level, profile.get("max_personnel_clearance", "none")
-    clr_cites = list({c.paragraph_id: c for r in req.requirements if r.category in ("security", "personnel")
-                      and re.search(r"clearance|secret|investigation|tier|public trust|\bfcl\b|sci", r.text, re.I)
-                      for c in r.citations}.values())[:3]
+    inferred = ""
+    if need_f == "not_stated" and need_p in UNCLASSIFIED:
+        # Missing-data rule: a facility clearance only exists to cover classified access. If the
+        # verified personnel level is unclassified, an unstated facility level means none.
+        need_f, inferred = "none", " Facility level not stated; none needed because personnel access is unclassified."
+    clr_cites = [c for c in (req.facility_clearance_evidence, req.personnel_clearance_evidence) if c]
     cl = {"requires": f"facility {need_f.replace('_', ' ')}, personnel {need_p.replace('_', ' ')}",
           "company": f"facility {have_f.replace('_', ' ')}, personnel up to {have_p.replace('_', ' ')}",
           "citations": clr_cites}
@@ -331,7 +335,7 @@ def gates(facts: Facts, req: RequirementsExtraction, profile: dict[str, Any]) ->
         p_ok = _rank(PERSONNEL_ORDER, need_p) <= _rank(PERSONNEL_ORDER, have_p)
         out.append(GateResult(gate="clearance", status="pass" if f_ok and p_ok else "fail",
                               reasoning=f"Needs facility {need_f} / personnel {need_p}; "
-                                        f"company has facility {have_f} / personnel {have_p}.", **cl))
+                                        f"company has facility {have_f} / personnel {have_p}.{inferred}", **cl))
 
     d = facts.days_until_deadline
     tl = {"sam_field": "responseDeadLine", "sam_value": facts.response_deadline or "none",
@@ -346,15 +350,18 @@ def gates(facts: Facts, req: RequirementsExtraction, profile: dict[str, Any]) ->
 
 def compliance_score(req: RequirementsExtraction, profile: dict[str, Any]) -> ScoreLine:
     need, have = req.hosting_level, profile.get("hosting_experience", "none")
+    cites = [req.hosting_evidence] if req.hosting_evidence else []
+    if need == "not_stated":
+        return ScoreLine(dimension="compliance_readiness", score=0, max_score=15, decided_by="code", known=False,
+                         reasoning="Hosting authorization not stated in the documents; unknown.")
     if need == "none":
         score, why = 15, "Documents say no hosting authorization is required."
-    elif need == "not_stated":
-        score, why = 15, "No hosting authorization level stated in the documents."
     else:
         gap = _rank(HOSTING_ORDER, need) - _rank(HOSTING_ORDER, have)
         score = 15 if gap <= 0 else 6 if gap <= 2 else 2
         why = f"Requires {need}; company has delivered at {have}."
-    return ScoreLine(dimension="compliance_readiness", score=score, max_score=15, decided_by="code", reasoning=why)
+    return ScoreLine(dimension="compliance_readiness", score=score, max_score=15, decided_by="code", reasoning=why,
+                     citations=cites)
 
 
 def not_scored(dimension: str, why: str) -> ScoreLine:
