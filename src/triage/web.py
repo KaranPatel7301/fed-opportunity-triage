@@ -35,6 +35,12 @@ async def opportunities(keywords: str | None = None):
         else:
             result = await client.call_tool("list_saved_opportunities", {})
     rows = [json.loads(c.text) for c in result.content if getattr(c, "text", None)]
+    # MCP tools return an error object instead of crashing; surface it rather than "No matches."
+    errors = [r for r in rows if isinstance(r, dict) and r.get("error") and not r.get("noticeId")]
+    if errors and not any(isinstance(r, dict) and r.get("noticeId") for r in rows):
+        e = errors[0]
+        detail = e.get("detail") or e.get("error") or "search failed"
+        raise HTTPException(status_code=502, detail=str(detail)[:300])
     rows = [r for r in rows if isinstance(r, dict) and r.get("noticeId")]
     triaged = ({m["notice"] for p in settings.runs_dir.glob("*.json") if (m := orchestrator.RUN_FILE.match(p.name))}
                if settings.runs_dir.exists() else set())

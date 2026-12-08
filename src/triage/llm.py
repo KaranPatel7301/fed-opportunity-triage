@@ -123,7 +123,9 @@ class LLM:
     def __init__(self, trace: Trace, client: Any | None = None, cache: bool | None = None, cache_dir: Any = None):
         self.trace = trace
         self.cache_dir = cache_dir or settings.cache_dir / "llm"
-        self.client = client or AsyncAnthropic(max_retries=4, timeout=180)  # SDK retries 429/5xx with backoff
+        # 60s per attempt (was 180): with max_retries=4 and STAGE_DEADLINE_S=120, a hung call
+        # falls back in ~2 minutes instead of hanging a fresh demo for tens of minutes.
+        self.client = client or AsyncAnthropic(max_retries=4, timeout=60)
         self.cache = settings.llm_cache if cache is None else cache
         self.cache_hits: list[str] = []
 
@@ -140,17 +142,28 @@ class LLM:
         path = self.cache_dir / f"{key}.json"
         if not (self.cache and path.exists()):
             return None
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError, json.JSONDecodeError):
+            # Corrupt or half-written cache: miss, so the next successful call can replace it.
+            self.trace.emit(agent, "cache_miss", summary="replay file unreadable; calling the model")
+            return None
         self.cache_hits.append(agent)
         self.trace.emit(agent, "cache_hit", summary="replayed saved output (same inputs)")
-        return json.loads(path.read_text())
+        return data
 
     def _save(self, key: str, value: dict[str, Any]) -> None:
         if not self.cache:
             return
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        (self.cache_dir / f"{key}.json").write_text(json.dumps(value, default=str))
+        path = self.cache_dir / f"{key}.json"
+        tmp = self.cache_dir / f"{key}.json.tmp"
+        tmp.write_text(json.dumps(value, default=str))
+        tmp.replace(path)  # atomic on the same filesystem; avoids a truncated file on crash
 
     async def _create(self, agent: str, model: str, **kwargs: Any) -> Any:
+        # anthropic 2.17+ dropped temperature on messages.create; low variance comes from
+        # structured JSON schemas, code-owned scores, and the replay cache instead.
         self.trace.emit(agent, "llm_call", model=model, summary=model)
         resp = await self.client.messages.create(model=model, **kwargs)
         self.trace.add_usage(model, resp.usage)
@@ -175,8 +188,11 @@ class LLM:
         messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
         fmt = {"format": {"type": "json_schema", "schema": strict_schema(schema)}}
         for attempt in range(2):
+            # Same as tool_loop: disable thinking so the token budget stays for JSON, not a
+            # thinking block that can truncate structured output.
             resp = await self._create(
-                agent, model, system=_system(system), messages=messages, output_config=fmt, max_tokens=max_tokens
+                agent, model, system=_system(system), messages=messages, output_config=fmt,
+                max_tokens=max_tokens, thinking={"type": "disabled"},
             )
             raw = _text(resp)
             try:
@@ -187,7 +203,8 @@ class LLM:
                 return out
             except ValidationError as exc:
                 self.trace.emit(agent, "invalid", errors=exc.error_count(), stop_reason=resp.stop_reason, summary=str(exc)[:200])
-                if attempt == 1:
+                # Same max_tokens again will just truncate again; fall through to the orchestrator fallback.
+                if attempt == 1 or resp.stop_reason == "max_tokens":
                     raise
                 messages += [
                     {"role": "assistant", "content": raw or "(empty)"},
@@ -228,6 +245,9 @@ class LLM:
 
         for turn in range(max_turns):
             last = turn == max_turns - 1 or exhausted()
+            # Tool loops are multi-turn; adaptive thinking signatures break when we continue the
+            # conversation after a tool_result ("Invalid signature in thinking block"). Disable
+            # thinking here — labels still come back as structured submit JSON.
             resp = await self._create(
                 agent,
                 model,
@@ -235,6 +255,7 @@ class LLM:
                 messages=messages,
                 tools=[submit] if last else all_tools,  # last turn: submitting is the only option
                 max_tokens=max_tokens,
+                thinking={"type": "disabled"},
             )
             messages.append({"role": "assistant", "content": resp.content})
             calls = [b for b in resp.content if b.type == "tool_use"]
