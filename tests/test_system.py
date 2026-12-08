@@ -252,7 +252,7 @@ async def _run_with_failures(notice: str, fail: set[str]):
 
 
 async def test_every_model_step_failing_still_produces_a_safe_brief():
-    r = await _run_with_failures("DEMO-0001", {"req", "intel", "fit", "narrative"})
+    r = await _run_with_failures("DEMO-0001", {"req", "intel", "fit"})
     assert r.degraded == ["extract", "enrich"]           # judge is skipped when extraction failed
     assert r.decision.recommendation == "needs_review"   # never a guess
     lines = {l.dimension: l for l in r.decision.lines}
@@ -265,7 +265,7 @@ async def test_every_model_step_failing_still_produces_a_safe_brief():
 
 
 async def test_gate_failure_still_wins_when_models_are_down():
-    r = await _run_with_failures("DEMO-0002", {"req", "intel", "fit", "narrative"})
+    r = await _run_with_failures("DEMO-0002", {"req", "intel", "fit"})
     assert r.decision.recommendation in {"no_bid", "needs_review"}
     gates = {g.gate: g.status for g in r.decision.gates}
     assert gates["eligibility"] == "fail" and gates["naics"] == "fail"  # metadata alone is enough

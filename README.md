@@ -48,7 +48,7 @@ failed check is logged as a break, and missing data gives a score range instead 
 - **Replay cache + audit record**: same inputs give the same output; every run records its
   input hash, prompt version, models and breaks.
 
-Details: [docs/architecture.md](docs/architecture.md). Interview notes: [docs/talk-track.md](docs/talk-track.md).
+Details, including the scoring formulas and the fallback for each step: [docs/architecture.md](docs/architecture.md).
 
 ## Run it
 

@@ -3,8 +3,9 @@
 It behaves like the real API where it matters: forced tool_choice is rejected,
 structured calls come back as JSON text, and the intel agent makes one real MCP
 tool call before submitting, so the MCP round trip and tool loop run for real.
-Some outputs are wrong on purpose (a fabricated quote, an unknown award id, an
-out-of-range score) so the tests prove the code-side checks catch them.
+Some outputs are wrong on purpose (a fabricated quote, an unknown award id, a fit
+label for a removed requirement, an invented reference id) so the tests prove the
+code-side checks catch them.
 """
 
 from __future__ import annotations
@@ -95,6 +96,8 @@ FIT = {
 
 
 def narrative(bad: bool) -> dict[str, Any]:
+    """A brief with one bad citation (bad=True), used by the grounding test. The pipeline itself
+    writes briefs in code and never asks the model for one."""
     quote = "replace manual reconciliation with automated, auditable pipelines"
     return {
         "headline": "Bid: strong technical fit; FedRAMP High is the gap to close.",
@@ -141,20 +144,14 @@ FIT_2 = {
     ],
     "gaps": ["No structured cabling work", "No cleared installers"], "teaming_suggestions": [],
 }
-NARRATIVE_2 = {
-    "headline": "No bid: 8(a) set-aside and a TOP SECRET facility clearance we don't have.",
-    "scope": [{"text": "A TS facility clearance is required at award.", "kind": "fact",
-               "citations": [c("sow#p3", "TOP SECRET Facility Clearance (FCL) at the time of award")]}],
-    "fit": [], "competition": [], "next_steps": [], "open_questions": [],
-}
 
-_BY_FIELD = {"requirements": "req", "coverage": "fit", "scope": "narrative", "decisions": "screen"}
+
+_BY_FIELD = {"requirements": "req", "coverage": "fit"}  # the only two structured schemas the pipeline sends
 
 
 class FakeMessages:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
-        self.writer_calls = 0
 
     async def create(self, **kw: Any) -> SimpleNamespace:
         self.calls.append(kw)
@@ -168,17 +165,7 @@ class FakeMessages:
             kind = next(v for k, v in _BY_FIELD.items() if k in props)
             if kind == "req":
                 return _json(REQUIREMENTS_2 if second else REQUIREMENTS)
-            if kind == "fit":
-                return _json(FIT_2 if second else FIT)
-            if kind == "narrative":
-                if second:
-                    return _json(NARRATIVE_2)
-                self.writer_calls += 1
-                return _json(narrative(bad=self.writer_calls == 1))
-            return _json({"decisions": [
-                {"notice_id": "DEMO-0001", "priority": "deep_triage", "reason": "Data + AI, small business"},
-                {"notice_id": "DEMO-0002", "priority": "skip", "reason": "8(a) and TS facility clearance"},
-            ]})
+            return _json(FIT_2 if second else FIT)
 
         # intel tool loop
         if second:
