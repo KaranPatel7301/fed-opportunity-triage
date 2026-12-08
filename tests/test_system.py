@@ -821,3 +821,64 @@ async def test_failed_award_source_is_unknown_not_empty(monkeypatch):
     assert any(b.field == "baseline_search" and b.resolution == "needs_review" for b in r.breaks)
     assert any("Award search failed" in c.text for c in r.narrative.competition)
     assert (r.decision.total, r.decision.total_max, r.decision.recommendation) == (63, 83, "needs_review")
+
+
+# ---------- regression: evidence judged on the whole source clause, not the excerpt ----------
+def _bind(field, level, para, quote):
+    from triage.agents.grounding import check_extraction
+
+    ev = {"facility_clearance_level": "facility_clearance_evidence",
+          "personnel_clearance_level": "personnel_clearance_evidence", "hosting_level": "hosting_evidence"}[field]
+    req = RequirementsExtraction.model_validate(
+        fake_llm.REQUIREMENTS | {field: level, ev: {"paragraph_id": "x#p1", "quote": quote}})
+    out, _, breaks = check_extraction(req, {"x#p1": para, "pws#p3": "-", "pws#p4": "-", "pws#p5": "-", "pws#p8": "-"})
+    return getattr(out, field), [b for b in breaks if b.field == field]
+
+
+def test_personnel_sentence_cannot_support_a_facility_clearance():
+    para = "All personnel must hold Secret clearance."
+    assert quote_found(para, para)                                  # the quote is real...
+    level, breaks = _bind("facility_clearance_level", "secret", para, para)
+    assert level == "not_stated" and breaks[0].resolution == "removed"   # ...but it is about personnel
+    assert "different subject" in breaks[0].note
+    assert _bind("personnel_clearance_level", "secret", para, para) == ("secret", [])  # right subject: kept
+
+
+def test_excerpt_cannot_drop_the_negation_around_it():
+    para = "FedRAMP High is not required."
+    assert quote_found("FedRAMP High", para)                         # the excerpt is in the paragraph...
+    level, breaks = _bind("hosting_level", "fedramp_high", para, "FedRAMP High")
+    assert level == "not_stated" and "negates" in breaks[0].note      # ...but its clause says not required
+    profile = rules.load_profile()
+    req = RequirementsExtraction.model_validate(fake_llm.REQUIREMENTS | {"hosting_level": level, "hosting_evidence": None})
+    assert rules.compliance_score(req, profile).known is False       # unknown, not scored as FedRAMP High
+
+
+def test_hedged_conflicting_or_subjectless_clauses_go_to_review():
+    cases = [
+        ("hosting_level", "fedramp_high", "Systems may need FedRAMP High authorization.", "FedRAMP High"),
+        ("hosting_level", "fedramp_high",
+         "Production systems shall operate at FedRAMP High. FedRAMP High is not required for the pilot.", "FedRAMP High"),
+        ("personnel_clearance_level", "secret", "A Secret clearance is required.", "Secret clearance is required"),
+        ("facility_clearance_level", "none", "No Top Secret facility clearance is required.",
+         "No Top Secret facility clearance is required."),
+    ]
+    for field, level, para, quote in cases:
+        got, breaks = _bind(field, level, para, quote)
+        assert got == "not_stated" and breaks[0].resolution == "needs_review", (para, breaks)
+
+
+def test_clause_check_keeps_real_fixture_clauses():
+    from triage.agents.grounding import clause_support
+
+    pws8 = (ROOT / "fixtures/attachments/DEMO-0001/PWS.txt").read_text().split("\n\n")[7]
+    sow3 = (ROOT / "fixtures/attachments/DEMO-0002/SOW.txt").read_text().split("\n\n")[2]
+    assert clause_support("facility_clearance_level", "none", "No facility clearance is required.", pws8) == "supported"
+    assert clause_support("personnel_clearance_level", "public_trust", "Tier 2 (Moderate Risk) background investigation",
+                          pws8) == "supported"
+    assert clause_support("hosting_level", "fedramp_high", "FedRAMP High", pws8) == "supported"  # clause is positive
+    assert clause_support("facility_clearance_level", "top_secret", "TOP SECRET Facility Clearance (FCL)",
+                          sow3) == "supported"
+    assert clause_support("personnel_clearance_level", "top_secret", "TOP SECRET", sow3) == "wrong_subject"
+    assert clause_support("personnel_clearance_level", "none", "No facility clearance is required.",
+                          pws8) == "wrong_subject"
