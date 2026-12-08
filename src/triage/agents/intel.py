@@ -1,9 +1,10 @@
-"""Competitive intel agent: interprets award data and decides whether to search further.
+"""Competitive intel agent: labels award rows; code does everything else.
 
-The orchestrator always runs one baseline search (agency + NAICS) in code first, so
-every run has the same floor. The agent may add up to three searches of its own.
-Its output is then checked in rules.verify_intel: unknown award ids are dropped and
-all dollar figures are recomputed from the raw rows.
+The orchestrator always runs one baseline search (buying office + NAICS) in code first, so every
+run has the same floor of evidence. The agent may run up to MAX_EXTRA_SEARCHES more searches,
+counted per actual tool call. It returns a label for each award it looked at. rules.verify_intel
+then drops unknown or repeated IDs, groups incumbents by the recipient named in the rows, and
+prices only same-work rows with a usable amount.
 """
 
 from __future__ import annotations
@@ -15,32 +16,39 @@ from triage.config import settings
 from triage.llm import LLM, McpTools
 from triage.schemas import CompetitiveIntel
 
-SYSTEM = """You are a competitive intelligence analyst for a federal contractor. You are given a
-new opportunity and the results of a baseline USAspending search (same agency, same NAICS).
-Decide which past awards are really the same kind of work, and who the likely incumbents are.
+MAX_EXTRA_SEARCHES = 3
+
+SYSTEM = f"""You are a competitive intelligence analyst for a federal contractor. You get a new
+opportunity, its verified scope (requirements already checked against the documents), and the
+results of a baseline USAspending search. Label the award rows so code can find incumbents and
+estimate the contract value.
 
 How to work:
-- If the baseline already answers the question, submit without searching.
-- Otherwise use search_awards with scope keywords. At most 3 extra searches.
-- Only name incumbents that appear in award rows, and list their exact Award IDs.
-- In comparable_award_ids, list the Award IDs that are the same kind of work as this
-  opportunity (scope and size). Code estimates the contract value from exactly those rows,
-  so leave out large unrelated awards. Do not compute totals or ranges yourself.
-- keywords is a list of short phrases, e.g. ["data platform", "reconciliation"].
-- An empty incumbent list is a valid answer.
-- Set confidence: high if award descriptions closely match the PWS, moderate if they are
-  related work at the same agency, low if the overlap is mostly keywords."""
+- Label every award that could matter, using only what its row says:
+  same_work  = the award description is substantially the work this notice asks for
+  adjacent   = related work (same agency or same technology) but a different scope
+  unrelated  = different work
+  unknown    = the row does not say enough to tell
+- Be strict with same_work. Only same_work awards are used to estimate the price, so a large
+  award for different work labeled same_work would distort the estimate.
+- One sentence of reason per label, pointing at words in the award description.
+- If the baseline already answers the question, submit without searching. Otherwise you may run
+  at most {MAX_EXTRA_SEARCHES} more searches; keywords is a list of short phrases.
+- Do not name recipients or compute amounts; code reads both from the rows.
+- Set confidence: high if same-work descriptions closely match the scope, moderate if the
+  overlap is partial, low if you mostly found adjacent or unclear awards."""
 
 
 async def investigate(
-    llm: LLM, tools: McpTools, opportunity: dict[str, Any], scope_hint: str, baseline: str
+    llm: LLM, tools: McpTools, opportunity: dict[str, Any], scope: str, baseline: str
 ) -> CompetitiveIntel:
     user = (
         f"Opportunity:\n{json.dumps(opportunity, indent=2)}\n\n"
-        f"Scope (from the notice): {scope_hint}\n\n"
-        f"Baseline search results (agency + NAICS, run by code):\n{baseline}\n\n"
-        "Identify likely incumbents, search further only if needed, then submit."
+        f"Verified scope:\n{scope}\n\n"
+        f"Baseline search results (buying office + NAICS, run by code):\n{baseline}\n\n"
+        "Label the relevant awards, search further only if needed, then submit."
     )
     return await llm.tool_loop(
-        "intel", settings.fast_model, SYSTEM, user, tools, ["search_awards"], CompetitiveIntel, max_turns=5
+        "intel", settings.fast_model, SYSTEM, user, tools, ["search_awards"], CompetitiveIntel,
+        max_turns=MAX_EXTRA_SEARCHES + 3, max_calls={"search_awards": MAX_EXTRA_SEARCHES},
     )

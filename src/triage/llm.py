@@ -197,7 +197,10 @@ class LLM:
         schema: type[T],
         max_turns: int = 8,
         max_tokens: int = 8000,
+        max_calls: dict[str, int] | None = None,
     ) -> T:
+        """max_calls caps each tool by actual calls made (not turns). Once a tool's budget is used,
+        further calls get an error result and the next turn offers only submit."""
         key = self._key(agent, model, system, user, allowed, schema.__name__)
         if hit := self._load(agent, key):
             tools.history.extend(tuple(h) for h in hit["history"])
@@ -207,8 +210,15 @@ class LLM:
         all_tools = tools.definitions(allowed) + [submit]
         system = system + "\n\nWhen you have what you need, call the submit tool with your final answer."
         messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
+        used: dict[str, int] = {}
+        budget = max_calls or {}
+
+        def exhausted() -> bool:
+            budgeted = [t for t in allowed if t in budget]
+            return bool(budgeted) and all(used.get(t, 0) >= budget[t] for t in budgeted)
+
         for turn in range(max_turns):
-            last = turn == max_turns - 1
+            last = turn == max_turns - 1 or exhausted()
             resp = await self._create(
                 agent,
                 model,
@@ -238,7 +248,12 @@ class LLM:
                         continue
                 if block.name not in allowed:
                     content, err = f"Tool {block.name} is not available to this agent.", True
+                elif block.name in budget and used.get(block.name, 0) >= budget[block.name]:
+                    self.trace.emit(agent, "budget", tool=block.name, summary=f"{block.name} budget used up")
+                    content, err = (f"{block.name} budget used up ({budget[block.name]} calls). "
+                                    "Submit your answer now with what you have."), True
                 else:
+                    used[block.name] = used.get(block.name, 0) + 1
                     content, err = await tools.call(agent, block.name, block.input), False
                 results.append({"type": "tool_result", "tool_use_id": block.id, "content": content, "is_error": err})
             messages.append({"role": "user", "content": results})

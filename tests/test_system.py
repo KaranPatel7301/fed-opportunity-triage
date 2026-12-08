@@ -58,16 +58,75 @@ def test_gates_fail_closed_for_mismatched_opportunity():
     assert g == {"eligibility": "fail", "naics": "fail", "clearance": "fail", "timeline": "pass"}
 
 
-def test_award_numbers_recomputed_and_unknown_ids_dropped():
-    rows = {"A1": {"Award ID": "A1", "Recipient Name": "Acme Federal", "Award Amount": 100},
-            "A2": {"Award ID": "A2", "Recipient Name": "Other", "Award Amount": 300}}
-    intel = CompetitiveIntel.model_validate({"likely_incumbents": [
-        {"name": "acme", "award_ids": ["A1", "FAKE"], "relevance": "x"}], "comparable_award_ids": ["A2", "NOPE"],
-        "searches_run": [], "confidence": "low", "notes": ""})
-    v, breaks = rules.verify_intel(intel, rows)
-    assert v.incumbents[0].name == "Acme Federal" and v.incumbents[0].total_usd == 100
-    assert (v.comparable_low_usd, v.comparable_median_usd, v.comparable_high_usd) == (100, 200, 300)
-    assert sorted(b.found for b in breaks) == ["FAKE", "NOPE"]
+# ---------- pricing: labeled awards, code-built incumbents and price sample ----------
+def _intel(*cands):
+    return CompetitiveIntel.model_validate({
+        "candidates": [{"award_id": a, "label": l, "reason": "r"} for a, l in cands],
+        "searches_run": [], "confidence": "moderate", "notes": ""})
+
+
+def _row(aid, who, amount):
+    return {"Award ID": aid, "Recipient Name": who, "Award Amount": amount}
+
+
+def test_adjacent_only_award_is_never_priced():
+    rows = {"BIG": _row("BIG", "Megacorp", 30_000_000)}
+    v, _ = rules.verify_intel(_intel(("BIG", "adjacent")), rows)
+    assert v.price_sample == [] and v.comparable_median_usd is None and v.incumbents == []
+    assert v.adjacent[0].name == "Megacorp"
+    line = rules.scale_score(v, rules.load_profile())
+    assert line.known is False and line.score == 0  # unknown, not estimated from the $30M adjacent award
+
+
+def test_incumbents_grouped_by_recipient_on_the_row():
+    rows = {"A1": _row("A1", "Acme Federal", 100), "A2": _row("A2", "Beta LLC", 300), "A3": _row("A3", "Acme Federal", 50)}
+    v, _ = rules.verify_intel(_intel(("A1", "same_work"), ("A2", "same_work"), ("A3", "same_work")), rows)
+    assert [(i.name, i.total_usd, len(i.awards)) for i in v.incumbents] == [("Beta LLC", 300, 1), ("Acme Federal", 150, 2)]
+    assert sorted(p.award_id for p in v.price_sample) == ["A1", "A2", "A3"] and v.comparable_median_usd == 100
+
+
+def test_repeated_and_unknown_ids_dropped():
+    rows = {"A1": _row("A1", "Acme", 100)}
+    v, breaks = rules.verify_intel(_intel(("A1", "same_work"), ("A1", "adjacent"), ("FAKE", "same_work")), rows)
+    assert [p.award_id for p in v.price_sample] == ["A1"] and v.adjacent == []
+    assert sorted(b.found for b in breaks) == ["A1", "FAKE"]
+
+
+def test_same_work_award_without_amount_is_not_priced():
+    rows = {"A1": _row("A1", "Acme", None), "A2": _row("A2", "Acme", "n/a"), "A3": _row("A3", "Acme", 0)}
+    v, breaks = rules.verify_intel(_intel(("A1", "same_work"), ("A2", "same_work"), ("A3", "same_work")), rows)
+    assert v.price_sample == [] and v.comparable_median_usd is None
+    assert v.incumbents[0].name == "Acme" and len(v.incumbents[0].awards) == 3
+    assert {b.field for b in breaks} == {"price_sample"}
+
+
+def test_intel_outage_shows_leads_but_value_stays_unknown():
+    rows = {"A1": _row("A1", "Acme", 900), "A2": _row("A2", "Beta", 100)}
+    v, _ = rules.verify_intel(rules.fallback_intel(rows), rows)
+    assert [l.name for l in v.leads] == ["Acme", "Beta"] and v.incumbents == [] and v.price_sample == []
+    assert v.confidence == "low" and rules.scale_score(v, rules.load_profile()).known is False
+
+
+async def test_search_budget_counts_actual_tool_calls():
+    import fake_llm as fl
+
+    class Greedy(fl.FakeMessages):
+        async def create(self, **kw):
+            if "output_config" not in kw and any(t["name"] == "search_awards" for t in kw["tools"]):
+                calls = [fl._block("search_awards", {"keywords": [f"q{i}"]}) for i in range(2)]
+                return fl._tool(*calls)  # two searches per turn, forever
+            if "output_config" not in kw:
+                return fl._tool(fl._block("submit", fl.INTEL_2))
+            return await super().create(**kw)
+
+    fake = FakeAnthropic()
+    fake.messages = Greedy()
+    trace = Trace("budget")
+    async with orchestrator.connect(in_process=True) as client:
+        await orchestrator.triage_one("DEMO-0001", client, trace, LLM(trace, fake, cache=False))
+    intel_searches = [e for e in trace.events if e["agent"] == "intel" and e["kind"] == "tool_call"]
+    assert len(intel_searches) == 3  # MAX_EXTRA_SEARCHES, counted per call, not per turn
+    assert any(e["kind"] == "budget" for e in trace.events)
 
 
 def test_buying_office_used_for_baseline():
@@ -127,7 +186,9 @@ async def test_pipeline_catches_every_planted_mistake():
     assert ("score", "competitive_position", "auto_corrected") in breaks    # score out of range
     assert [x.id for x in r.requirements.requirements] == ["R1", "R2", "R3"]
     assert r.intel.incumbents[0].name == "Northwind Federal Solutions LLC (fictional)"  # record wins
-    assert r.intel.incumbents[0].total_usd == 18_400_000                    # computed, not model-reported
+    assert r.intel.incumbents[0].total_usd == 21_500_000                    # two same-work awards, summed in code
+    assert [p.award_id for p in r.intel.price_sample] == ["DEMO-36C10X21F0091", "DEMO-36C10X22F0177"]
+    assert r.intel.adjacent[0].name.startswith("Bluepeak")                  # adjacent: shown, never priced
 
     lines = {l.dimension: (l.score, l.decided_by) for l in r.decision.lines}
     assert lines["compliance_readiness"] == (6, "code") and lines["scale_and_value"] == (10, "code")
@@ -190,7 +251,8 @@ async def test_every_model_step_failing_still_produces_a_safe_brief():
     lines = {l.dimension: l for l in r.decision.lines}
     assert lines["compliance_readiness"].score == 0      # not scored when documents weren't read
     assert {g.gate: g.status for g in r.decision.gates}["clearance"] == "unknown"
-    assert r.intel.incumbents and r.intel.confidence == "low"  # ranked by award value in code
+    assert r.intel.leads and not r.intel.incumbents and r.intel.confidence == "low"  # unreviewed leads only
+    assert r.intel.price_sample == []                       # value stays unknown after an intel outage
     assert r.narrative_grounding.ok                        # template brief is grounded by construction
     assert all(b.resolution == "needs_review" for b in r.breaks if b.field == "model_step")
 
@@ -227,11 +289,14 @@ def test_borderline_flag():
     from triage.schemas import GateResult, ScoreLine
 
     g = [GateResult(gate="eligibility", status="pass", reasoning="")]
-    ms = ModelScores.model_validate(fake_llm.SCORES | {"competitive_position": {"score": 5, "reasoning": ""}})
-    lines = [ScoreLine(dimension="technical_match", score=71, max_score=40, decided_by="model", reasoning="")]
-    assert rules.decide(g, lines, ms).borderline
-    lines[0].score = 60
-    assert not rules.decide(g, lines, ms).borderline
+
+    def lines(tech):
+        return [ScoreLine(dimension=d, score=s, max_score=rules.MAX[d], decided_by="code", reasoning="")
+                for d, s in (("technical_match", tech), ("past_performance", 15), ("compliance_readiness", 10),
+                             ("scale_and_value", 10), ("competitive_position", 5))]
+
+    assert rules.decide(g, lines(31)).borderline          # 71: within 3 of the 70 line
+    assert not rules.decide(g, lines(25)).borderline      # 65: clear of both lines
 
 
 # ---------- SAM.gov client edge cases (no network) ----------

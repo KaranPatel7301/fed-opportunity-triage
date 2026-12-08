@@ -52,17 +52,22 @@ class RequirementsExtraction(BaseModel):
     ambiguities: list[str] = Field(default_factory=list, description="Things to ask the contracting officer")
 
 
-class Incumbent(BaseModel):
-    name: str
-    award_ids: list[str] = Field(min_length=1)
-    relevance: str = Field(description="Why this award relates to the opportunity")
+AwardLabel = Literal["same_work", "adjacent", "unrelated", "unknown"]
+
+
+class AwardCandidate(BaseModel):
+    award_id: str = Field(description="Exact Award ID from a search_awards row")
+    label: AwardLabel = Field(
+        description="same_work: the award description is substantially the work this notice asks for; "
+                    "adjacent: related work at the same agency, not the same scope; unrelated; "
+                    "unknown: not enough in the row to tell")
+    reason: str = Field(description="One sentence citing what in the award description supports the label")
 
 
 class CompetitiveIntel(BaseModel):
-    likely_incumbents: list[Incumbent]
-    comparable_award_ids: list[str] = Field(
-        default_factory=list,
-        description="Award IDs that are the same kind of work as this opportunity (used to estimate its value)")
+    """The model labels award rows. Code decides incumbents, totals and the price sample from the labels."""
+
+    candidates: list[AwardCandidate]
     searches_run: list[str] = Field(description="Short description of each search you ran")
     confidence: Literal["high", "moderate", "low"]
     notes: str
@@ -146,26 +151,38 @@ class Break(BaseModel):
 
 class VerifiedAward(BaseModel):
     award_id: str
-    recipient: str
-    amount_usd: float
+    recipient: str  # from the USAspending row, never from the model
+    amount_usd: float | None  # None when the row has no usable amount
     start: str | None
     end: str | None
     description: str | None
+    label: AwardLabel = "unknown"
+    reason: str = ""
 
 
 class VerifiedIncumbent(BaseModel):
-    name: str
+    name: str  # authoritative recipient name from the award rows
     awards: list[VerifiedAward]
-    total_usd: float
+    total_usd: float  # sum of usable amounts, computed in code
     relevance: str
+    label: AwardLabel = "same_work"
+
+
+class PricePoint(BaseModel):
+    award_id: str
+    recipient: str
+    amount_usd: float
 
 
 class VerifiedIntel(BaseModel):
-    incumbents: list[VerifiedIncumbent]
+    incumbents: list[VerifiedIncumbent]  # recipients of same-work awards
+    adjacent: list[VerifiedIncumbent] = Field(default_factory=list)  # recipients of adjacent awards only
+    leads: list[VerifiedIncumbent] = Field(default_factory=list)  # unreviewed (intel step failed): display only
+    price_sample: list[PricePoint] = Field(default_factory=list)  # exactly the rows behind the estimate
     comparable_low_usd: float | None
     comparable_median_usd: float | None
     comparable_high_usd: float | None
-    awards_seen: int
+    awards_seen: int  # unique rows USAspending returned in this run
     confidence: str
     notes: str
 
@@ -190,16 +207,19 @@ class ScoreLine(BaseModel):
     decided_by: DecidedBy
     reasoning: str
     requirement_ids: list[str] = Field(default_factory=list)
+    known: bool = True  # False: the data was missing; score is 0 and the decision uses bounds
 
 
 class Decision(BaseModel):
     gates: list[GateResult]
     lines: list[ScoreLine]
-    total: int
+    total: int  # lower bound: unknown inputs counted as 0
+    total_max: int | None = None  # upper bound: unknown inputs at full marks (equal to total when all known)
     capped: bool
     recommendation: Recommendation
     borderline: bool = False  # total within BORDERLINE points of a threshold: model judgment could flip it
-    missing: list[str] = Field(default_factory=list)  # dimensions that could not be scored
+    missing: list[str] = Field(default_factory=list)  # model dimensions that could not be produced
+    open_items: list[str] = Field(default_factory=list)  # why the outcome is needs_review, in plain words
     gaps: list[str]
     teaming_suggestions: list[str]
 

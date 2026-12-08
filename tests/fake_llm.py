@@ -58,11 +58,12 @@ REQUIREMENTS = {
 }
 
 INTEL = {
-    "likely_incumbents": [
-        {"name": "Northwind", "award_ids": ["DEMO-36C10X21F0091", "MADE-UP-999"],
-         "relevance": "Runs the current benefits analytics warehouse"},
+    "candidates": [
+        {"award_id": "DEMO-36C10X21F0091", "label": "same_work", "reason": "Benefits analytics warehouse and batch ETL."},
+        {"award_id": "MADE-UP-999", "label": "same_work", "reason": "Invented id: must be dropped."},
+        {"award_id": "DEMO-36C10X22F0177", "label": "same_work", "reason": "Reconciliation tooling for benefits data."},
+        {"award_id": "DEMO-36C10X24F0310", "label": "adjacent", "reason": "GenAI pilot, not platform modernization."},
     ],
-    "comparable_award_ids": ["DEMO-36C10X22F0177", "DEMO-36C10X24F0310"],
     "searches_run": ["VA + 541512 + reconciliation"],
     "confidence": "moderate",
     "notes": "Northwind holds the warehouse O&M and prior reconciliation work.",
@@ -102,7 +103,7 @@ REQUIREMENTS_2 = {
     ],
     "ambiguities": [],
 }
-INTEL_2 = {"likely_incumbents": [], "searches_run": [], "confidence": "low", "notes": "Not our line of work."}
+INTEL_2 = {"candidates": [], "searches_run": [], "confidence": "low", "notes": "Not our line of work."}
 SCORES_2 = {
     "technical_match": {"score": 2, "reasoning": "Cabling is outside scope"},
     "past_performance": {"score": 0, "reasoning": "None"},

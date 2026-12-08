@@ -28,6 +28,7 @@ from triage.schemas import (
     Citation,
     Claim,
     Narrative,
+    PricePoint,
     CompetitiveIntel,
     Decision,
     Facts,
@@ -204,43 +205,70 @@ def parse_award_rows(tool_history: list[tuple[str, dict, str]]) -> dict[str, dic
     return rows
 
 
+def _amount(row: dict[str, Any]) -> float | None:
+    """Usable award amount, or None (missing, zero, negative or not a number)."""
+    try:
+        v = float(row.get(_AMOUNT))
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 else None
+
+
+def _group(awards: list[VerifiedAward], label: str) -> list[VerifiedIncumbent]:
+    by: dict[str, list[VerifiedAward]] = {}
+    for a in awards:
+        by.setdefault(a.recipient or "unknown recipient", []).append(a)
+    out = [VerifiedIncumbent(name=name, awards=aw, label=label,
+                             total_usd=sum(a.amount_usd or 0 for a in aw),
+                             relevance=" ".join(dict.fromkeys(a.reason for a in aw if a.reason)))
+           for name, aw in by.items()]
+    return sorted(out, key=lambda i: i.total_usd, reverse=True)
+
+
 def verify_intel(intel: CompetitiveIntel, rows: dict[str, dict[str, Any]]) -> tuple[VerifiedIntel, list[Break]]:
+    """Check every labeled award against the rows USAspending returned, then build everything in code.
+
+    - unknown or repeated award IDs are dropped (logged)
+    - incumbents = recipients of same_work awards, grouped by the row's recipient name
+    - price sample = unique same_work rows with a usable amount; nothing else is priced
+    - an empty price sample stays empty: the value is unknown, not estimated
+    """
     breaks: list[Break] = []
-    incumbents: list[VerifiedIncumbent] = []
-    for inc in intel.likely_incumbents:
-        awards = []
-        for aid in inc.award_ids:
-            row = rows.get(aid)
-            if row is None:
-                breaks.append(Break(stage="enrich", field="award_id", system_of_record=None, found=aid,
-                                    resolution="removed", note=f"{inc.name}: award id never returned by USAspending."))
-                continue
-            awards.append(VerifiedAward(
-                award_id=aid, recipient=row.get("Recipient Name", ""), amount_usd=float(row.get(_AMOUNT) or 0),
-                start=row.get("Start Date"), end=row.get("End Date"), description=row.get("Description"),
-            ))
-        if not awards:
+    verified: list[VerifiedAward] = []
+    seen: set[str] = set()
+    for c in intel.candidates:
+        if c.award_id in seen:
+            breaks.append(Break(stage="enrich", field="award_id", system_of_record=None, found=c.award_id,
+                                resolution="removed", note="Repeated award id; the first label was kept."))
             continue
-        recipients = {a.recipient for a in awards}
-        name = inc.name
-        if len(recipients) == 1 and next(iter(recipients)).lower() != inc.name.lower():
-            name = next(iter(recipients))  # the award record's recipient name is authoritative
-        incumbents.append(VerifiedIncumbent(name=name, awards=awards, total_usd=sum(a.amount_usd for a in awards),
-                                            relevance=inc.relevance))
-    # value estimate: only awards the agent called the same kind of work (plus incumbents' awards),
-    # verified against the rows; never the whole baseline, which can span an entire department
-    comparable = list(dict.fromkeys(intel.comparable_award_ids + [a.award_id for i in incumbents for a in i.awards]))
-    for aid in intel.comparable_award_ids:
-        if aid not in rows:
-            breaks.append(Break(stage="enrich", field="comparable_award_id", system_of_record=None, found=aid,
-                                resolution="removed", note="Comparable award id never returned by USAspending."))
-    amounts = sorted(float(rows[a].get(_AMOUNT) or 0) for a in comparable if a in rows and rows[a].get(_AMOUNT))
+        seen.add(c.award_id)
+        row = rows.get(c.award_id)
+        if row is None:
+            breaks.append(Break(stage="enrich", field="award_id", system_of_record=None, found=c.award_id,
+                                resolution="removed", note="Award id never returned by USAspending."))
+            continue
+        verified.append(VerifiedAward(
+            award_id=c.award_id, recipient=row.get("Recipient Name") or "", amount_usd=_amount(row),
+            start=row.get("Start Date"), end=row.get("End Date"), description=row.get("Description"),
+            label=c.label, reason=c.reason))
+
+    same = [a for a in verified if a.label == "same_work"]
+    for a in same:
+        if a.amount_usd is None:
+            breaks.append(Break(stage="enrich", field="price_sample", system_of_record=None, found=a.award_id,
+                                resolution="removed", note="Same-work award has no usable amount; not priced."))
+    sample = [PricePoint(award_id=a.award_id, recipient=a.recipient, amount_usd=a.amount_usd)
+              for a in same if a.amount_usd is not None]
+    amounts = sorted(p.amount_usd for p in sample)
     return VerifiedIntel(
-        incumbents=incumbents,
+        incumbents=_group(same, "same_work"),
+        adjacent=_group([a for a in verified if a.label == "adjacent"], "adjacent"),
+        leads=_group([a for a in verified if a.label == "unknown"], "unknown"),
+        price_sample=sample,
         comparable_low_usd=amounts[0] if amounts else None,
         comparable_median_usd=statistics.median(amounts) if amounts else None,
         comparable_high_usd=amounts[-1] if amounts else None,
-        awards_seen=len(amounts),
+        awards_seen=len(rows),
         confidence=intel.confidence,
         notes=intel.notes,
     ), breaks
@@ -330,14 +358,16 @@ def compliance_score(req: RequirementsExtraction, profile: dict[str, Any]) -> Sc
 
 
 def not_scored(dimension: str, why: str) -> ScoreLine:
-    return ScoreLine(dimension=dimension, score=0, max_score=MAX[dimension], decided_by="code", reasoning=why)
+    return ScoreLine(dimension=dimension, score=0, max_score=MAX[dimension], decided_by="code", reasoning=why,
+                     known=False)
 
 
 def scale_score(intel: VerifiedIntel, profile: dict[str, Any]) -> ScoreLine:
     cap = float(profile.get("max_comfortable_contract_value_usd", 0))
     est = intel.comparable_median_usd
     if est is None:
-        score, why = 5, "No comparable awards identified; value unknown, scored at the midpoint."
+        return ScoreLine(dimension="scale_and_value", score=0, max_score=10, decided_by="code", known=False,
+                         reasoning="Value unknown: no same-work award with a usable amount was found.")
     elif est <= cap:
         score, why = 10, f"Median comparable award ${est:,.0f} is within the ${cap:,.0f} comfort limit."
     elif est <= cap * 1.5:
@@ -360,29 +390,48 @@ def clamp_model_scores(ms: ModelScores) -> tuple[list[ScoreLine], list[Break]]:
     return lines, breaks
 
 
-def decide(gate_results: list[GateResult], lines: list[ScoreLine], ms: ModelScores | None) -> Decision:
-    """Total and recommendation, in code. Fails safe: a failed gate is always no_bid, and if the
-    judgment scores are missing the outcome is needs_review, never a guess."""
-    total = sum(l.score for l in lines)
-    failed = any(g.status == "fail" for g in gate_results)
-    missing = [] if ms else ["technical_match", "past_performance", "competitive_position"]
-    capped = failed and total > GATE_FAIL_CAP
+MODEL_DIMS = ("technical_match", "past_performance", "competitive_position")
+ORDER = ["technical_match", "past_performance", "compliance_readiness", "scale_and_value", "competitive_position"]
+
+
+def band(total: int) -> str:
+    return "bid" if total >= THRESHOLDS[1] else "bid_with_teaming" if total >= THRESHOLDS[0] else "no_bid"
+
+
+def decide(gate_results: list[GateResult], lines: list[ScoreLine], gaps: list[str] | None = None,
+           teaming: list[str] | None = None) -> Decision:
+    """Total and recommendation, in code. Missing-data policy (bounds):
+
+    - total     = known points, unknown inputs counted as 0
+    - total_max = known points, unknown inputs at full marks
+    - a failed mandatory gate always means no_bid (total capped at 20)
+    - otherwise, if both bounds land in the same band, that band is the outcome
+    - if the bounds straddle a threshold, or a mandatory gate is unresolved while a bid is still
+      possible, the outcome is needs_review: the system won't guess
+    """
+    present = {l.dimension for l in lines}
+    missing = [d for d in MODEL_DIMS if d not in present]
+    lo = sum(l.score for l in lines if l.known)
+    hi = lo + sum(l.max_score for l in lines if not l.known) + sum(MAX[d] for d in missing)
+    failed = [g for g in gate_results if g.status == "fail"]
+    unresolved = [g for g in gate_results if g.status == "unknown"]
+    open_items: list[str] = []
+    capped = bool(failed) and lo > GATE_FAIL_CAP
     if failed:
-        total, rec = min(total, GATE_FAIL_CAP), "no_bid"
-    elif missing:
-        rec = "needs_review"
-    elif total >= THRESHOLDS[1]:
-        rec = "bid"
-    elif total >= THRESHOLDS[0]:
-        rec = "bid_with_teaming"
-    else:
+        lo = hi = min(lo, GATE_FAIL_CAP)
         rec = "no_bid"
-    borderline = not failed and not missing and any(abs(total - t) <= BORDERLINE for t in THRESHOLDS)
-    order = ["technical_match", "past_performance", "compliance_readiness", "scale_and_value", "competitive_position"]
-    lines = sorted(lines, key=lambda l: order.index(l.dimension))
-    return Decision(gates=gate_results, lines=lines, total=total, capped=capped, recommendation=rec,
-                    borderline=borderline, missing=missing,
-                    gaps=ms.gaps if ms else [], teaming_suggestions=ms.teaming_suggestions if ms else [])
+    else:
+        r_lo, r_hi = band(lo), band(hi)
+        open_items += [f"{g.gate} gate unresolved: {g.reasoning}" for g in unresolved if r_hi != "no_bid"]
+        if r_lo != r_hi:
+            unknown = [l.dimension for l in lines if not l.known] + missing
+            open_items.append(f"score could be {lo} to {hi} depending on unknown inputs ({', '.join(unknown)})")
+        rec = "needs_review" if open_items else r_lo
+    borderline = rec != "needs_review" and not failed and lo == hi and any(abs(lo - t) <= BORDERLINE for t in THRESHOLDS)
+    lines = sorted(lines, key=lambda l: ORDER.index(l.dimension))
+    return Decision(gates=gate_results, lines=lines, total=lo, total_max=hi, capped=capped, recommendation=rec,
+                    borderline=borderline, missing=missing, open_items=open_items,
+                    gaps=gaps or [], teaming_suggestions=teaming or [])
 
 
 # ---------------------------------------------------------------- fallbacks (used when a model step fails)
@@ -398,19 +447,15 @@ def empty_extraction() -> RequirementsExtraction:
 
 
 def fallback_intel(rows: dict[str, dict[str, Any]]) -> CompetitiveIntel:
-    """Top recipients by total award value from the baseline search. No judgment, just arithmetic."""
-    by_recipient: dict[str, list[str]] = {}
-    totals: dict[str, float] = {}
-    for aid, row in rows.items():
-        name = row.get("Recipient Name") or "unknown"
-        by_recipient.setdefault(name, []).append(aid)
-        totals[name] = totals.get(name, 0) + float(row.get(_AMOUNT) or 0)
-    top = sorted(totals, key=totals.get, reverse=True)[:3]
+    """Intel agent failed: show the largest baseline awards as unreviewed leads. Every label is
+    'unknown', so none of them can become an incumbent or enter the price sample."""
+    top = sorted(rows, key=lambda aid: _amount(rows[aid]) or 0, reverse=True)[:5]
     return CompetitiveIntel(
-        likely_incumbents=[{"name": n, "award_ids": by_recipient[n], "relevance": "Largest recipient in the "
-                            "same agency and NAICS (fallback, not reviewed by the intel agent)"} for n in top],
-        comparable_award_ids=[], searches_run=["baseline: agency + NAICS"], confidence="low",
-        notes="Intel agent unavailable; incumbents ranked by award value only.",
+        candidates=[{"award_id": aid, "label": "unknown",
+                     "reason": "Largest award in the baseline search; not reviewed (intel step unavailable)."}
+                    for aid in top],
+        searches_run=["baseline: agency + NAICS"], confidence="low",
+        notes="Intel agent unavailable; showing unreviewed leads only. Contract value unknown.",
     )
 
 
@@ -426,13 +471,14 @@ def build_narrative(
              "needs_review": "Needs review"}[d.recommendation]
     failed = [g for g in d.gates if g.status == "fail"]
     unknown = [g for g in d.gates if g.status == "unknown"]
-    if d.missing and not failed:
-        return_headline = "Needs review: the documents don't say enough to judge this, so no score or recommendation is given."
+    if d.recommendation == "needs_review":
+        span = f"{d.total} to {d.total_max}" if d.total_max not in (None, d.total) else f"{d.total}"
+        return_headline = f"Needs review ({span}/100): " + "; ".join(d.open_items) + "."
     else:
         return_headline = None
     if failed:
         reason = "fails " + ", ".join(g.gate for g in failed)
-    elif d.missing:
+    elif d.recommendation == "needs_review":
         reason = ""
     else:
         low = sorted(d.lines, key=lambda l: l.score / l.max_score)[:2]
@@ -452,14 +498,29 @@ def build_narrative(
     # scores and their reasons are already in the decision table; this section is just the gaps
     fit = [Claim(text=g, kind="judgment") for g in d.gaps]
 
-    competition = [Claim(text=f"{i.name}: {len(i.awards)} related award(s), ${i.total_usd:,.0f} total. {i.relevance}",
+    competition = [Claim(text=f"{i.name}: {len(i.awards)} same-work award(s), ${i.total_usd:,.0f} total.",
                          kind="fact", award_ids=[a.award_id for a in i.awards]) for i in intel.incumbents[:3]]
+    if intel.price_sample:
+        ids = [p.award_id for p in intel.price_sample]
+        competition.append(Claim(
+            text=f"Value estimate: median ${intel.comparable_median_usd:,.0f} from {len(ids)} same-work award(s).",
+            kind="fact", award_ids=ids))
+    else:
+        competition.append(Claim(text="Contract value unknown: no same-work award with a usable amount.", kind="judgment"))
+    if intel.adjacent:
+        competition.append(Claim(
+            text="Adjacent work (not priced): " + ", ".join(i.name for i in intel.adjacent[:3]) + ".",
+            kind="fact", award_ids=[a.award_id for i in intel.adjacent[:3] for a in i.awards]))
+    if intel.leads:
+        competition.append(Claim(
+            text="Unreviewed leads from the baseline search: " + ", ".join(i.name for i in intel.leads[:3]) + ".",
+            kind="fact", award_ids=[a.award_id for i in intel.leads[:3] for a in i.awards]))
 
     steps = [f"Do not pursue: {g.gate} gate fails ({g.reasoning})" for g in failed]
     if not failed:
         steps += [f"Confirm with the contracting officer: {g.gate} ({g.reasoning})" for g in unknown]
         steps += [f"Teaming: {t}" for t in d.teaming_suggestions]
-        if d.borderline or d.missing:
+        if d.borderline or d.recommendation == "needs_review":
             steps.append("Have a capture lead review before deciding; the score is not conclusive.")
         if facts.response_deadline:
             steps.append(f"Response due {facts.response_deadline} ({facts.days_until_deadline} days).")

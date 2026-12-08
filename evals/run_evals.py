@@ -77,7 +77,8 @@ async def run_once(label: dict, mode: str, as_of: date, client) -> dict:
         "got": d.recommendation,
         "total": d.total,
         "total_max": getattr(d, "total_max", d.total),
-        "components": {l.dimension: l.score for l in d.lines} | {m: None for m in d.missing},
+        "components": {l.dimension: (l.score if getattr(l, "known", True) else None) for l in d.lines}
+        | {m: None for m in d.missing},
         "retrieved": list(getattr(r, "award_ids_seen", [])),
         "selected": selected_award_ids(r),
         "median": r.intel.comparable_median_usd,

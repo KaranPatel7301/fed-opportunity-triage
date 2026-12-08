@@ -180,15 +180,17 @@ async def triage_one(
 
     # 5 enrich ------------------------------------------------------------
     trace.stage("enrich", "start")
-    scope_hint = next((t for pid, t in paragraphs.items() if pid.startswith("desc#")), facts.title)
+    scope_lines = [req.scope_summary] if req.scope_summary else [facts.title]
+    scope_lines += [f"{r.id} ({r.category}): {r.text}" for r in req.requirements
+                    if r.category in ("technical", "other", "personnel")][:15]
     raw_intel = await _guarded(
-        trace, "enrich", intel.investigate(llm, tools, meta, scope_hint, baseline_text),
+        trace, "enrich", intel.investigate(llm, tools, meta, "\n".join(scope_lines), baseline_text),
         lambda: rules.fallback_intel(rules.parse_award_rows(tools.history)), breaks, degraded,
     )
     verified, intel_breaks = rules.verify_intel(raw_intel, rules.parse_award_rows(tools.history))
     breaks += intel_breaks
-    trace.stage("enrich", "done", f"{len(verified.incumbents)} incumbents from {verified.awards_seen} awards, "
-                                  f"{len(intel_breaks)} removed")
+    trace.stage("enrich", "done", f"{verified.awards_seen} awards seen, {len(verified.incumbents)} same-work "
+                                  f"incumbents, {len(verified.price_sample)} priced, {len(intel_breaks)} removed")
 
     # 6 score -------------------------------------------------------------
     trace.stage("score", "start")
@@ -206,7 +208,8 @@ async def triage_one(
                             lambda: None, breaks, degraded)
     model_lines, clamp_breaks = rules.clamp_model_scores(ms) if ms else ([], [])
     breaks += clamp_breaks
-    decision = rules.decide(gate_results, code_lines + model_lines, ms)
+    decision = rules.decide(gate_results, code_lines + model_lines,
+                            ms.gaps if ms else [], ms.teaming_suggestions if ms else [])
     trace.stage("score", "done", f"{decision.recommendation} "
                                  + ("(not scored)" if decision.missing else f"({decision.total}/100)")
                                  + (", borderline" if decision.borderline else ""))
@@ -332,11 +335,18 @@ def render_markdown(r: RunResult) -> str:
         L.append(f"## {title}")
         L += [f"- {'' if c.kind == 'fact' else '_(judgment)_ '}{c.text}{_refs(c)}" for c in sec]
         L.append("")
-    if r.intel.incumbents:
-        L += ["| Incumbent | Awards | Total (computed) |", "|---|---|---|"]
-        L += [f"| {i.name} | {', '.join(a.award_id for a in i.awards)} | ${i.total_usd:,.0f} |"
-              for i in r.intel.incumbents]
+    groups = [("Same work", r.intel.incumbents), ("Adjacent (not priced)", getattr(r.intel, "adjacent", [])),
+              ("Unreviewed lead", getattr(r.intel, "leads", []))]
+    if any(g for _, g in groups):
+        L += ["| Recipient | Label | Award | Amount | Why |", "|---|---|---|---|---|"]
+        L += [f"| {i.name} | {label} | {a.award_id} | "
+              f"{'n/a' if a.amount_usd is None else f'${a.amount_usd:,.0f}'} | {a.reason} |"
+              for label, g in groups for i in g for a in i.awards]
         L.append("")
+    sample = getattr(r.intel, "price_sample", [])
+    L.append("Price sample: " + (", ".join(f"{p.award_id} (${p.amount_usd:,.0f})" for p in sample)
+                                 + f"; median ${r.intel.comparable_median_usd:,.0f}" if sample else "none; value unknown"))
+    L.append("")
     if r.breaks:
         L += ["## Breaks", "| Stage | Field | System of record | Found | Resolution |", "|---|---|---|---|---|"]
         L += [f"| {b.stage} | {b.field} | {b.system_of_record} | {b.found} | {b.resolution} |" for b in r.breaks]

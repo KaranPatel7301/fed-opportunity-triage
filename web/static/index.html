@@ -74,6 +74,8 @@
   sup.c.a { color:#6d28d9; background:#f5f3ff; }
   .breaks td:first-child { white-space:nowrap; }
   .res { font-size:11px; font-weight:700; padding:1px 6px; border-radius:4px; white-space:nowrap; }
+  .lab { font-size:11px; font-weight:600; padding:1px 6px; border-radius:4px; white-space:nowrap; background:#eef2f7; color:#334155; }
+  .lab.same_work { background:#dcfce7; color:#166534; } .lab.unknown { background:#f1f5f9; color:#64748b; }
   .res.removed { background:#fde8e8; color:var(--fail); } .res.auto_corrected { background:#fef3c7; color:#92400e; } .res.needs_review { background:#e0e7ff; color:#3730a3; }
   .audit { margin-top:22px; padding-top:10px; border-top:1px solid var(--line); color:var(--faint); font-size:12px; }
   .empty { color:var(--faint); }
@@ -391,7 +393,13 @@ function showBrief({ result: r, error }, o) {
   const gateRows = d.gates.map(g => `<tr><td>Gate: ${esc(g.gate)}</td><td class="st ${g.status}">${st(g)}</td><td>${byPill("code")}</td><td class="why">${esc(g.reasoning)}${gateEvidence(g)}</td></tr>`).join("");
   const lineRows = d.lines.map(l => `<tr><td>${esc(human(l.dimension))}</td><td class="num">${l.score} / ${l.max_score}</td><td>${byPill(l.decided_by)}</td><td class="why">${esc(l.reasoning)}</td></tr>`).join("");
   const missingRows = d.missing.map(m => `<tr><td>${esc(human(m))}</td><td class="num">not scored</td><td>${byPill("model")}</td><td class="why">Not enough to judge</td></tr>`).join("");
-  const inc = r.intel.incumbents.map(i => `<tr><td>${esc(i.name)}</td><td>${i.awards.map(a => esc(a.award_id)).join("<br>")}</td><td class="num">${money(i.total_usd)}</td><td class="why">${esc(i.relevance)}</td></tr>`).join("");
+  const LBL = {same_work: "same work", adjacent: "adjacent", unknown: "unreviewed lead"};
+  const awardRows = [...r.intel.incumbents, ...(r.intel.adjacent || []), ...(r.intel.leads || [])].flatMap(i =>
+    i.awards.map(a => `<tr><td>${esc(i.name)}</td><td><span class="lab ${esc(a.label || "same_work")}">${esc(LBL[a.label] || "same work")}</span></td><td>${esc(a.award_id)}</td><td class="num">${a.amount_usd == null ? "n/a" : money(a.amount_usd)}</td><td class="why">${esc(a.reason || i.relevance || "")}</td></tr>`)).join("");
+  const sample = r.intel.price_sample || [];
+  const priceLine = sample.length
+    ? `Priced from ${sample.length} same-work award${sample.length > 1 ? "s" : ""}: ${sample.map(p => esc(p.award_id) + " " + money(p.amount_usd)).join(", ")} · median ${money(r.intel.comparable_median_usd)}`
+    : "Contract value unknown: no same-work award with a usable amount";
   const brk = r.breaks.map(b => `<tr><td>${esc(b.stage)}</td><td>${esc(b.field)}</td><td class="why">${esc(b.found || "")}</td><td><span class="res ${b.resolution}">${human(b.resolution)}</span></td><td class="why">${esc(b.note)}</td></tr>`).join("");
   const g = r.narrative_grounding, a = r.audit;
   const notes = [
@@ -403,7 +411,7 @@ function showBrief({ result: r, error }, o) {
     <div class="decision">
       <div class="top">
         <div class="rec ${d.recommendation}">${human(d.recommendation).toUpperCase()}</div>
-        <div class="score">${d.missing.length ? '<small>not scored</small>' : `${d.total}<small> / 100</small>`}</div>
+        <div class="score">${d.total_max != null && d.total_max !== d.total ? `${d.total}–${d.total_max}<small> / 100</small>` : `${d.total}<small> / 100</small>`}</div>
         <div style="flex:1"><div class="bar">${segs}</div></div>
       </div>
       <div class="why">
@@ -415,7 +423,7 @@ function showBrief({ result: r, error }, o) {
 
     <h3>Decision breakdown</h3>
     <table><tr><th>Check</th><th>Result</th><th>By</th><th>Why</th></tr>${gateRows}${lineRows}${missingRows}
-      <tr class="total"><td>Total</td><td class="num">${d.missing.length ? "not scored" : d.total + " / 100"}</td><td>${byPill("code")}</td><td class="why">70+ bid · 50 to 69 bid with teaming · any failed gate caps at 20</td></tr></table>
+      <tr class="total"><td>Total</td><td class="num">${d.total_max != null && d.total_max !== d.total ? d.total + " to " + d.total_max : d.total} / 100</td><td>${byPill("code")}</td><td class="why">70+ bid · 50 to 69 bid with teaming · any failed gate caps at 20</td></tr></table>
 
     <h3>Breaks caught by code (${r.breaks.length})</h3>
     ${r.breaks.length ? `<table class="breaks"><tr><th>Stage</th><th>Field</th><th>Found</th><th>Resolution</th><th>Note</th></tr>${brk}</table>` : '<span class="empty">None. Every citation, award id and extracted field matched its source.</span>'}
@@ -423,10 +431,8 @@ function showBrief({ result: r, error }, o) {
     <h3>What they're buying</h3>${claims(n.scope)}
     <h3>Gaps</h3>${claims(n.fit)}
     <h3>Competition</h3>
-    ${inc ? `<table><tr><th>Incumbent</th><th>Awards</th><th>Total (computed)</th><th>Relevance</th></tr>${inc}</table>
-      <div class="why" style="font-size:12px;margin-top:6px">${r.intel.awards_seen === 1 ? `1 comparable award: ${money(r.intel.comparable_median_usd)}`
-        : r.intel.awards_seen ? `Comparable awards: ${money(r.intel.comparable_low_usd)} to ${money(r.intel.comparable_high_usd)}, median ${money(r.intel.comparable_median_usd)} across ${r.intel.awards_seen} records`
-        : "No comparable awards identified"} · confidence ${esc(r.intel.confidence)}</div>` : '<span class="empty">No related awards found.</span>'}
+    ${awardRows ? `<table><tr><th>Recipient (from USAspending)</th><th>Label</th><th>Award</th><th>Amount</th><th>Why</th></tr>${awardRows}</table>` : '<span class="empty">No related awards found.</span>'}
+      <div class="why" style="font-size:12px;margin-top:6px">${priceLine} · ${r.intel.awards_seen} award rows seen · confidence ${esc(r.intel.confidence)}</div>
 
     <div class="cols">
       <div><h3>Next steps</h3><ul class="claims">${n.next_steps.map(s => `<li>${esc(s)}</li>`).join("")}</ul></div>
