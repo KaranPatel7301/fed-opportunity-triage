@@ -9,3 +9,4 @@ __pycache__/
 .DS_Store
 evals/results/*-scripted.md
 evals/results/*-fake.md
+evals/results/*-runs/

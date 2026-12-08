@@ -119,12 +119,30 @@ def make_llm(mode: str, trace: Trace) -> LLM:
     return LLM(trace, cache=(mode == "replay"))
 
 
-async def run_once(label: dict, mode: str, as_of: date, client) -> dict:
+def labels_used(r) -> dict[str, list[str]]:
+    """The model's labels that drove the points, compact enough for a table."""
+    intel = r.intel
+    awards = [f"{a.award_id.removeprefix('DEMO-')}={'skipped' if getattr(a, 'omitted', False) else a.label}"
+              for g in ("incumbents", "adjacent", "unrelated", "unclassified") for i in getattr(intel, g, [])
+              for a in i.awards]
+    fit = getattr(r, "fit", None)
+    by_id = {x.id: x for x in r.requirements.requirements}
+    cov = [f"{c.requirement_id}={c.coverage}{'(' + c.capability_id + ')' if c.capability_id else ''}"
+           f"[{by_id[c.requirement_id].category[:4] if c.requirement_id in by_id else '?'}]"
+           for c in (fit.coverage if fit else [])]
+    refs = [f"{x.reference_id}={x.relevance}" for x in (fit.references if fit else [])]
+    return {"awards": awards, "coverage": cov, "references": refs}
+
+
+async def run_once(label: dict, mode: str, as_of: date, client, save_dir: Path | None = None) -> dict:
     trace = Trace(orchestrator.new_run_id())
     try:
         r = await orchestrator.triage_one(label["notice_id"], client, trace, make_llm(mode, trace), as_of=as_of)
     except Exception as exc:  # noqa: BLE001 - an exception is a result to record, not a crash
         return {"id": label["notice_id"], "error": f"{type(exc).__name__}: {exc}"}
+    if save_dir:  # the full run (labels, evidence, trace) for anyone who needs more than the table
+        save_dir.mkdir(parents=True, exist_ok=True)
+        (save_dir / f"{label['notice_id']}-{r.run_id}.json").write_text(r.model_dump_json(indent=1))
     d = r.decision
     return {
         "id": label["notice_id"],
@@ -144,18 +162,19 @@ async def run_once(label: dict, mode: str, as_of: date, client) -> dict:
         "req_cites": (r.requirements_grounding.passed, r.requirements_grounding.checked),
         "brief": (r.narrative_grounding.passed, r.narrative_grounding.checked),
         "replayed": len(r.audit.cache_hits),
+        "labels": labels_used(r),
         "seconds": r.elapsed_s,
         "tokens": sum(u["input"] + u["output"] for u in r.cost["per_model"].values()),
     }
 
 
-async def evaluate(mode: str, repeat: int, as_of: date, data: str) -> str:
+async def evaluate(mode: str, repeat: int, as_of: date, data: str, save_dir: Path | None = None) -> str:
     labels = [json.loads(l) for l in (ROOT / "evals" / "labels.jsonl").read_text().splitlines() if l.strip()]
     runs: dict[str, list[dict]] = {l["notice_id"]: [] for l in labels}
     async with orchestrator.connect(in_process=(mode == "scripted")) as client:
         for rep in range(repeat):
             for label in labels:
-                res = await run_once(label, mode, as_of, client)
+                res = await run_once(label, mode, as_of, client, save_dir)
                 res["rep"] = rep + 1
                 runs[label["notice_id"]].append(res)
 
@@ -242,6 +261,17 @@ async def evaluate(mode: str, repeat: int, as_of: date, data: str) -> str:
                      f"{'all ok' if not misses else 'missed ' + ', '.join(misses)} | "
                      f"{r['req_cites'][0]}/{r['req_cites'][1]} | {r['brief'][0]}/{r['brief'][1]} | "
                      f"{r['replayed']} | {r['awards_hash'][:8]} / {r['profile_hash'][:8]} | {r['seconds']} |")
+    L += ["", "## Model labels per repetition (what drove the points)", "",
+          "| Notice | Rep | Award labels | Requirement coverage (capability)[category] | References |",
+          "|---|---|---|---|---|"]
+    for nid, rs in runs.items():
+        for r in rs:
+            if "error" not in r:
+                lab = r["labels"]
+                L.append(f"| {nid} | {r['rep']} | {', '.join(lab['awards']) or 'none'} | "
+                         f"{', '.join(lab['coverage']) or 'none'} | {', '.join(lab['references']) or 'none'} |")
+    if save_dir:
+        L += ["", f"Full runs saved in {save_dir.relative_to(ROOT) if save_dir.is_relative_to(ROOT) else save_dir}"]
     ok = [r for rs in runs.values() for r in rs if "error" not in r]
     if ok:
         L += ["", f"- Median latency {round(statistics.median(r['seconds'] for r in ok), 1)}s, "
@@ -260,10 +290,11 @@ def main() -> None:
                    help="fixtures: bundled award corpus only (default); live: SAM.gov and USAspending")
     a = p.parse_args()
     mode = "scripted" if a.fake else "fresh" if a.fresh else a.mode
-    report = asyncio.run(evaluate(mode, max(1, a.repeat), a.as_of, a.data))
     out = ROOT / "evals" / "results"
     out.mkdir(exist_ok=True)
-    path = out / f"{datetime.now():%Y%m%d-%H%M%S}-{mode}.md"
+    stamp = f"{datetime.now():%Y%m%d-%H%M%S}-{mode}"
+    report = asyncio.run(evaluate(mode, max(1, a.repeat), a.as_of, a.data, out / f"{stamp}-runs"))
+    path = out / f"{stamp}.md"
     path.write_text(report)
     print(report + f"\n\nSaved {path}")
 
