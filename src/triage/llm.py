@@ -119,6 +119,26 @@ class McpTools:
         return blocks[0] if len(blocks) == 1 else blocks
 
 
+def _is_opus(model: str) -> bool:
+    return model == settings.strong_model or "opus" in model.lower()
+
+
+def _thinking_for(model: str) -> dict[str, str]:
+    """Model-specific thinking config verified against live Claude 5.5 APIs:
+    Sonnet rejects type=disabled (use between_tools); Opus rejects between_tools and
+    disabled (use adaptive + output_config.effort)."""
+    if _is_opus(model):
+        return {"type": "adaptive", "display": "omitted"}
+    return {"type": "between_tools"}
+
+
+def _output_config(model: str, schema: type[BaseModel]) -> dict[str, Any]:
+    cfg: dict[str, Any] = {"format": {"type": "json_schema", "schema": strict_schema(schema)}}
+    if _is_opus(model):
+        cfg["effort"] = "low"  # keep judge latency under the stage deadline
+    return cfg
+
+
 class LLM:
     def __init__(self, trace: Trace, client: Any | None = None, cache: bool | None = None, cache_dir: Any = None):
         self.trace = trace
@@ -186,13 +206,11 @@ class LLM:
         if cache and (hit := self._load(agent, key)):
             return schema.model_validate(hit["output"])
         messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
-        fmt = {"format": {"type": "json_schema", "schema": strict_schema(schema)}}
         for attempt in range(2):
-            # Same as tool_loop: disable thinking so the token budget stays for JSON, not a
-            # thinking block that can truncate structured output.
             resp = await self._create(
-                agent, model, system=_system(system), messages=messages, output_config=fmt,
-                max_tokens=max_tokens, thinking={"type": "disabled"},
+                agent, model, system=_system(system), messages=messages,
+                output_config=_output_config(model, schema),
+                max_tokens=max_tokens, thinking=_thinking_for(model),
             )
             raw = _text(resp)
             try:
@@ -245,9 +263,8 @@ class LLM:
 
         for turn in range(max_turns):
             last = turn == max_turns - 1 or exhausted()
-            # Tool loops are multi-turn; adaptive thinking signatures break when we continue the
-            # conversation after a tool_result ("Invalid signature in thinking block"). Disable
-            # thinking here — labels still come back as structured submit JSON.
+            # Tool loops are multi-turn; adaptive thinking signatures break after a tool_result.
+            # Pin thinking off via the model-specific config so submit stays structured JSON.
             resp = await self._create(
                 agent,
                 model,
@@ -255,7 +272,7 @@ class LLM:
                 messages=messages,
                 tools=[submit] if last else all_tools,  # last turn: submitting is the only option
                 max_tokens=max_tokens,
-                thinking={"type": "disabled"},
+                thinking=_thinking_for(model),
             )
             messages.append({"role": "assistant", "content": resp.content})
             calls = [b for b in resp.content if b.type == "tool_use"]
