@@ -43,9 +43,14 @@ class UsaSpendingClient:
         years_back: int = 5,
         limit: int = 10,
         subagency: str | None = None,
+        as_of: str | None = None,
     ) -> list[dict[str, Any]]:
+        """as_of (YYYY-MM-DD) ends the search window on that date instead of today, so a pinned run
+        asks USAspending the same question every time."""
+        if settings.award_source == "fixtures":
+            return self._local(keywords, agency, naics, limit, subagency)
         args = {"keywords": keywords, "agency": agency, "subagency": subagency, "naics": naics,
-                "years_back": years_back, "limit": limit}
+                "years_back": years_back, "limit": limit} | ({"as_of": as_of} if as_of else {})
         key = cache_key("awards", args)
         hit = self.cache.get(key)
         if hit is not None:
@@ -53,7 +58,7 @@ class UsaSpendingClient:
         if not settings.live:
             return self._local(keywords, agency, naics, limit, subagency)
 
-        today = date.today()
+        today = date.fromisoformat(as_of) if as_of else date.today()
         filters: dict[str, Any] = {
             "award_type_codes": ["A", "B", "C", "D"],  # contracts only
             "time_period": [{"start_date": f"{today.year - years_back}-01-01", "end_date": today.isoformat()}],

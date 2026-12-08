@@ -86,6 +86,12 @@ requirement counts as not covered; each correction is a break.
   scores were picked by the model and their field and price evidence was never stored.
 - **Data cache**: SAM.gov personal keys are limited (10 requests a day without a role), so every
   SAM.gov and USAspending response is cached to disk and reused.
+- **Pinned evidence**: a run with an as-of date pins the award search window to that date for
+  the baseline search and the agent's searches alike. The audit records hashes of the award rows
+  retrieved and of the profile and skill the judge saw, alongside the notice and document hash.
+  Evals default to `--data fixtures` (the bundled award corpus, never a cached live response), and
+  `evals/compare_revisions.py` runs an older revision and this one on that same corpus and
+  profile, so fresh-model differences can't hide evidence differences.
 
 ## Design choices worth defending
 

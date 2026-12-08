@@ -81,9 +81,12 @@ def _system(text: str) -> list[dict[str, Any]]:
 class McpTools:
     """Adapts an MCP client session into Anthropic tool definitions and calls."""
 
-    def __init__(self, client: Client, trace: Trace):
+    def __init__(self, client: Client, trace: Trace, pinned: dict[str, dict[str, Any]] | None = None):
+        """pinned: arguments forced onto every call of a tool, whoever makes it (e.g. the as-of date
+        on award searches, so the agent's own searches use the same window as the baseline)."""
         self.client = client
         self.trace = trace
+        self.pinned = pinned or {}
         self._defs: dict[str, dict[str, Any]] = {}
         self.history: list[tuple[str, dict[str, Any], str]] = []  # (tool, args, raw text)
 
@@ -95,6 +98,7 @@ class McpTools:
         return [self._defs[n] for n in names]
 
     async def call(self, agent: str, name: str, args: dict[str, Any]) -> str:
+        args = {**args, **self.pinned.get(name, {})}
         self.trace.emit(agent, "tool_call", tool=name, args=args, summary=f"{name}({json.dumps(args)[:120]})")
         result = await self.client.call_tool(name, args)
         text = "\n".join(getattr(c, "text", "") for c in result.content)
@@ -103,6 +107,7 @@ class McpTools:
         return text
 
     async def call_json(self, agent: str, name: str, args: dict[str, Any]) -> Any:
+        args = {**args, **self.pinned.get(name, {})}
         self.trace.emit(agent, "tool_call", tool=name, args=args, summary=f"{name}({json.dumps(args)[:120]})")
         result = await self.client.call_tool(name, args)
         texts = [c.text for c in result.content if getattr(c, "text", None)]

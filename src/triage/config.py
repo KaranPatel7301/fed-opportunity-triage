@@ -29,6 +29,9 @@ class Settings:
     runs_dir: Path = REPO_ROOT / "runs"
     # replay cache: same inputs -> same model output, no API call (set TRIAGE_LLM_CACHE=0 to disable)
     llm_cache: bool = os.getenv("TRIAGE_LLM_CACHE", "1") != "0"
+    # where award rows come from: "auto" (live: cache then network; offline: cache then fixtures) or
+    # "fixtures" (the bundled corpus only, never a cached live response): evals pin this
+    award_source: str = os.getenv("TRIAGE_AWARD_SOURCE", "auto")
 
     def price(self, model: str) -> tuple[float | None, float | None]:
         """USD per million (input, output) tokens, if configured."""

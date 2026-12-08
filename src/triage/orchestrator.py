@@ -150,6 +150,10 @@ class RunResult(BaseModel):
         return self.schema_version < SCHEMA_VERSION
 
 
+def _hash(obj: Any) -> str:
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
 def _profile_refs(profile: dict[str, Any]) -> dict[str, str]:
     caps = {c["id"]: c["name"] for c in profile.get("core_capabilities", []) if "id" in c}
     refs = {p["id"]: f"{p['client']} ({p.get('role', '?').replace('_', ' ')}, {p.get('years', '?')})"
@@ -184,7 +188,8 @@ async def triage_one(
     """Run one notice through the eight stages. as_of pins "today" so day counts (and therefore
     the timeline gate and the model inputs) are reproducible; default is the real date."""
     llm = llm or LLM(trace)
-    tools = McpTools(client, trace)
+    # a pinned date also pins the award search window, for the baseline and the agent alike
+    tools = McpTools(client, trace, {"search_awards": {"as_of": as_of.isoformat()}} if as_of else None)
     await tools.load()
     profile = rules.load_profile()
     breaks: list[Break] = []
@@ -317,8 +322,13 @@ async def triage_one(
     cited |= {c.paragraph_id for s in grounding.SECTIONS for cl in getattr(narrative, s) for c in cl.citations}
     sources = {pid: paragraphs[pid] for pid in sorted(cited) if pid in paragraphs}
 
+    award_rows = rules.parse_award_rows(tools.history)
     audit = Audit(
         input_hash=input_hash,
+        awards_hash=_hash([award_rows[k] for k in sorted(award_rows)]),
+        profile_hash=_hash(rules.skill_text()),
+        as_of=as_of.isoformat() if as_of else None,
+        award_source=f"{settings.award_source}/{settings.mode}",
         prompt_version=PROMPT_VERSION,
         models={"extract": settings.fast_model, "intel": settings.fast_model, "judge": settings.strong_model},
         cache_hits=llm.cache_hits,
@@ -386,12 +396,12 @@ def save(result: RunResult) -> str:
     return str(path)
 
 
-RUN_FILE = re.compile(r"^(?P<notice>.+)-(?P<run>\d{8}-\d{6}(?:-[0-9a-f]{6})?)\.json$")
+RUN_FILE = re.compile(r"^(?P<notice>.+)-(?P<run>\d{8}-\d{6}(?:-[0-9a-f]{6}|-[0-9a-f]{8})?)\.json$")
 
 
 def new_run_id() -> str:
     """Timestamp for sorting plus a random suffix, so runs started in the same second never collide."""
-    return f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+    return f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:8]}"
 
 
 def _refs(c) -> str:

@@ -146,14 +146,16 @@ def search_awards(
     naics: str | None = None,
     years_back: int = 5,
     limit: int = 10,
+    as_of: str | None = None,
 ) -> list[dict[str, Any]]:
     """Search past federal contract awards on USAspending, largest first. agency is the
     top-tier awarding agency (e.g. 'Department of Defense'); subagency narrows to the buying
     office (e.g. 'Department of the Navy'). keywords is a list of short phrases. Use this to
-    find likely incumbents and typical contract values for similar work."""
+    find likely incumbents and typical contract values for similar work. as_of (YYYY-MM-DD)
+    ends the search window on that date; the orchestrator sets it when a run is pinned."""
     keywords = _keyword_list(keywords)
     try:
-        return spending.search_awards(keywords, agency, naics, years_back, min(limit, 25), subagency)
+        return spending.search_awards(keywords, agency, naics, years_back, min(limit, 25), subagency, as_of)
     except Exception as exc:  # noqa: BLE001 - quota, network, bad response: an error object, never a crash
         return [_err(exc)]
 

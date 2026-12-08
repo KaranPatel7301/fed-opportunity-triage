@@ -755,7 +755,8 @@ def test_run_ids_are_unique_and_parseable():
     assert len(ids) == 500                                          # same second, still unique
     m = orchestrator.RUN_FILE.match(f"DEMO-0001-{next(iter(ids))}.json")
     assert m and m["notice"] == "DEMO-0001"
-    assert orchestrator.RUN_FILE.match("DEMO-0001-20261207-101500.json")["notice"] == "DEMO-0001"  # older name
+    assert orchestrator.RUN_FILE.match("DEMO-0001-20261207-101500.json")["notice"] == "DEMO-0001"  # older names
+    assert orchestrator.RUN_FILE.match("DEMO-0001-20261207-101500-849ce2.json")["notice"] == "DEMO-0001"
 
 
 async def test_concurrent_scan_runs_keep_their_own_trace_and_usage(monkeypatch):
@@ -948,3 +949,52 @@ async def test_skipped_incumbent_awards_send_the_decision_to_review(monkeypatch)
     assert (r.decision.total, r.decision.total_max, r.decision.recommendation) == (68, 80, "needs_review")
     assert any(b.field == "award labels" for b in r.breaks)
     assert "could be competitors" in orchestrator.render_markdown(r)
+
+
+# ---------- eval harness metrics ----------
+def _load_eval_module(monkeypatch):
+    import importlib.util
+    import os
+
+    # the harness pins its data source in the environment at import; let pytest restore it afterwards
+    for k in ("TRIAGE_MODE", "TRIAGE_AWARD_SOURCE"):
+        monkeypatch.setenv(k, os.environ.get(k, ""))
+    spec = importlib.util.spec_from_file_location("run_evals", ROOT / "evals/run_evals.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_eval_counts_errored_repetitions_as_misses(monkeypatch):
+    ev = _load_eval_module(monkeypatch)
+    labels = [{"notice_id": "A", "recommendation": "bid"}, {"notice_id": "B", "recommendation": "bid"},
+              {"notice_id": "C", "recommendation": "no_bid"}]
+    runs = {"A": [{"error": "timeout"}, {"got": "bid"}, {"got": "bid"}],   # first errored: miss on both
+            "B": [{"got": "bid"}, {"error": "timeout"}, {"got": "bid"}],   # later errored: first hit, every miss
+            "C": [{"got": "no_bid"}, {"got": "no_bid"}]}
+    assert ev.agreement(labels, runs) == (2, 1)                           # out of 3, not out of the survivors
+
+
+def test_eval_does_not_treat_unstated_as_none(monkeypatch):
+    ev = _load_eval_module(monkeypatch)
+    base = {"set_aside": "8a", "facility_clearance_required": True, "personnel_clearance": "ts_sci", "hosting": "none"}
+    req = RequirementsExtraction.model_validate(fake_llm.REQUIREMENTS_2)   # hosting not_stated
+    assert ev.constraint_checks(base, req)["hosting"] is False             # unstated is not "none"
+    changed = base | {"label_change": {"hosting": "not_stated", "rationale": "SOW is silent"}}
+    assert ev.constraint_checks(changed, req)["hosting"] is True
+    silent = req.model_copy(update={"facility_clearance_level": "not_stated"})
+    assert ev.constraint_checks(base, silent)["facility_clearance"] is False
+    assert ev.constraint_checks(base | {"facility_clearance_required": False}, silent)["facility_clearance"] is False
+
+
+async def test_pinned_date_reaches_every_award_search():
+    trace = Trace("pin")
+    async with orchestrator.connect(in_process=True) as client:
+        r = await orchestrator.triage_one("DEMO-0001", client, trace, fake_llm_for(trace), as_of=date(2026, 12, 8))
+    searches = [e["args"] for e in r.events if e.get("kind") == "tool_call" and e.get("tool") == "search_awards"]
+    assert len(searches) >= 2 and all(a.get("as_of") == "2026-12-08" for a in searches)  # baseline and agent
+    assert r.audit.as_of == "2026-12-08" and r.audit.awards_hash and r.audit.profile_hash
+    trace2 = Trace("pin2")
+    async with orchestrator.connect(in_process=True) as client:
+        r2 = await orchestrator.triage_one("DEMO-0001", client, trace2, fake_llm_for(trace2), as_of=date(2026, 12, 8))
+    assert (r2.audit.awards_hash, r2.audit.profile_hash) == (r.audit.awards_hash, r.audit.profile_hash)

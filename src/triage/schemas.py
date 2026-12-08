@@ -276,7 +276,11 @@ class Decision(BaseModel):
 
 
 class Audit(BaseModel):
-    input_hash: str
+    input_hash: str  # notice metadata + documents
+    awards_hash: str = ""  # every award row retrieved during the run
+    profile_hash: str = ""  # bidder profile + skill text the judge saw
+    as_of: str | None = None  # pinned "today", if any
+    award_source: str = ""  # auto | fixtures, and live | offline
     prompt_version: str
     models: dict[str, str]
     cache_hits: list[str]
