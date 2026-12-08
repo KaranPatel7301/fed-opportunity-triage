@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import sys
 
 from triage import orchestrator
 from triage.trace import Trace
@@ -55,10 +56,12 @@ def main() -> None:
     v.add_argument("--port", type=int, default=8000)
     a = p.parse_args()
 
-    if a.cmd == "run":
-        asyncio.run(_run(a.notice_id))
-    elif a.cmd == "scan":
-        asyncio.run(_scan(a.keywords, a.naics, a.top_k))
+    if a.cmd in ("run", "scan"):
+        try:
+            asyncio.run(_run(a.notice_id) if a.cmd == "run" else _scan(a.keywords, a.naics, a.top_k))
+        except Exception as exc:  # noqa: BLE001 - one readable line and a failing exit code, not a traceback
+            print(f"\ntriage {a.cmd} failed: {orchestrator.failure_message(exc)}", file=sys.stderr)
+            raise SystemExit(1) from None
     else:
         import uvicorn
 

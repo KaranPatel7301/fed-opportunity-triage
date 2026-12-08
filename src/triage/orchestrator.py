@@ -35,6 +35,8 @@ from pydantic import BaseModel
 from triage import rules
 from triage.agents import extractor, grounding, intel, judge
 from triage.config import REPO_ROOT, settings
+from triage.data.cache import SourceError, redact
+from triage.data.documents import PARSER_VERSION
 from triage.llm import LLM, PROMPT_VERSION, McpTools
 from triage.schemas import (
     Audit,
@@ -54,6 +56,48 @@ PARA_LINE = re.compile(r"^\[([^\]]+#p\d+)\] (.*)$", re.M)
 PAGE_HEAD = re.compile(r"^### .* paragraphs (\d+)-(\d+) of (\d+)$", re.M)
 NEXT_PAGE = re.compile(r"^\[[^\]]+#more\] next start=(\d+)$", re.M)
 MAX_DOC_CHARS = 160_000  # document text sent to the extractor, across all documents (~40k tokens)
+
+
+class RunFailed(RuntimeError):
+    """A run that cannot go on. The message is short, says what to do, and is safe to show."""
+
+    def __init__(self, kind: str, message: str):
+        super().__init__(message)
+        self.kind = kind
+
+    _CAUSE = {
+        "offline_miss": "it is not saved locally and offline mode is on",
+        "missing_key": "live mode is on but SAM_API_KEY is not set",
+        "quota": "the SAM.gov daily request limit for this API key is used up",
+        "not_found": "SAM.gov has no notice with this ID posted in the last year",
+    }
+    _ACTION = {
+        "offline_miss": "Pick a saved notice, or set TRIAGE_MODE=live with a SAM_API_KEY to fetch it.",
+        "missing_key": "Add SAM_API_KEY to .env, or pick a saved notice.",
+        "quota": "The limit resets tomorrow; saved notices still work.",
+        "not_found": "Check the notice ID.",
+        "unavailable": "Try again later; saved notices still work.",
+    }
+
+    @classmethod
+    def fetch(cls, notice_id: str, kind: str | None, detail: str) -> RunFailed:
+        """The notice itself could not be loaded, from a get_opportunity error object."""
+        kind = kind or "error"
+        cause = cls._CAUSE.get(kind) or redact(detail) or "unknown error"
+        action = cls._ACTION.get(kind, "")
+        return cls(kind, f"Could not fetch {notice_id}: {cause}. {action}".strip())
+
+
+def failure_message(exc: BaseException) -> str:
+    """One line for the CLI and the UI. The MCP client runs inside a task group, so a failure
+    arrives wrapped in (possibly nested) exception groups: unwrap to the first real cause."""
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = next((e for e in exc.exceptions if not isinstance(e, asyncio.CancelledError)), exc.exceptions[0])
+    if isinstance(exc, RunFailed):
+        return str(exc)
+    if isinstance(exc, SourceError):  # raised directly, e.g. with an in-process server
+        return f"{redact(str(exc))}. {RunFailed._ACTION.get(exc.kind, '')}".strip()
+    return f"Run failed: {type(exc).__name__}: {redact(str(exc))}"
 
 
 async def read_documents(
@@ -199,7 +243,7 @@ async def triage_one(
     trace.stage("ingest", "start")
     opp = await tools.call_json("orchestrator", "get_opportunity", {"notice_id": notice_id})
     if "error" in opp:
-        raise RuntimeError(f"{opp['error']}: {opp['detail']}")
+        raise RunFailed.fetch(notice_id, opp.get("kind"), opp.get("detail", ""))
     doc_texts, coverage_breaks = await read_documents(tools, notice_id, opp["documents"])
     breaks += coverage_breaks
     documents = "\n\n".join(doc_texts)
@@ -335,6 +379,7 @@ async def triage_one(
         decided_by_code=len(gate_results) + len(code_lines) + len(fit_lines) + 2,  # + total and recommendation
         decided_by_model=(len(fit.coverage) + len(fit.references) if fit else 0)
         + sum(len(i.awards) for g in (verified.incumbents, verified.adjacent) for i in g),  # labels
+        extra={"parser_version": PARSER_VERSION},  # paragraph ids in this run belong to this parser
     )
     trace.emit("orchestrator", "done", summary=f"{decision.recommendation} in {trace.elapsed()}s")
     return RunResult(
@@ -362,7 +407,8 @@ async def scan(
     found = await tools.call_json("orchestrator", "search_opportunities", args)
     found = [f for f in (found if isinstance(found, list) else [found]) if f]
     if found and "error" in found[0]:
-        raise RuntimeError(f"SAM.gov search failed: {found[0].get('detail')}")
+        raise RunFailed(found[0].get("kind") or "error",
+                        f"SAM.gov search failed: {redact(found[0].get('detail', ''))}. Try again later.")
     if not found:
         return ScreenResult(decisions=[]), []
     screened = rules.screen(found, rules.load_profile())
@@ -380,7 +426,7 @@ async def scan(
             try:
                 return await triage_one(nid, client, child, llm.fork(child))
             except Exception as exc:  # noqa: BLE001 - one bad opportunity must not sink the batch
-                trace.emit("orchestrator", "failed", summary=f"{nid}: {type(exc).__name__}: {str(exc)[:200]}",
+                trace.emit("orchestrator", "failed", summary=f"{nid}: {failure_message(exc)}",
                            notice_id=nid, run_id=child.run_id)
                 return None
 
