@@ -94,7 +94,7 @@ async def evaluate(fake: bool, fresh: bool) -> str:
         f"- Constraint extraction (model fields): {sum(cons)}/{len(cons)} ({pct(sum(cons), len(cons))})",
         f"- Requirement citations verified: {pct(sum(a for a, _ in rc), sum(b for _, b in rc))}",
         f"- Brief claims verified: {pct(sum(a for a, _ in mf), sum(b for _, b in mf))}",
-        f"- Claims removed after revision: {sum(r['removed'] for r in ok)}",
+        f"- Claims removed by the final check: {sum(r['removed'] for r in ok)}",
         f"- Breaks logged: {sum(r['breaks'] for r in ok)}",
         f"- Median latency: {round(statistics.median([r['seconds'] for r in ok]), 1) if ok else 'n/a'}s, "
         f"median tokens: {statistics.median([r['tokens'] for r in ok]) if ok else 'n/a'}",
