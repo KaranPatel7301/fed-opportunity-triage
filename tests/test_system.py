@@ -1272,3 +1272,122 @@ async def test_web_model_stage_failure_still_returns_the_degraded_brief(monkeypa
     body, _ = await _web_run("DEMO-0001")
     assert body["error"] is None and body["result"]["degraded"] == ["enrich"]  # a run, not a failure
     assert body["result"]["audit"]["extra"]["parser_version"] == "2"
+
+
+# ---------- stage deadline, clean fallback notes, replay hardening ----------
+def test_fallback_note_hides_pydantic_dump():
+    from pydantic import ValidationError
+
+    from triage import orchestrator
+    from triage.schemas import RequirementsExtraction
+
+    try:
+        RequirementsExtraction.model_validate({})
+    except ValidationError as exc:
+        note = orchestrator._fallback_note(exc)
+    assert "Claude's output didn't match the schema" in note
+    assert "Field required" not in note and "type=missing" not in note
+
+    timed = orchestrator._fallback_note(TimeoutError())
+    assert f"{orchestrator.STAGE_DEADLINE_S}s" in timed
+
+
+async def test_guarded_stage_deadline_uses_fallback(monkeypatch):
+    import asyncio
+
+    from triage import orchestrator
+    from triage.trace import Trace
+
+    monkeypatch.setattr(orchestrator, "STAGE_DEADLINE_S", 0.05)
+    breaks, degraded = [], []
+
+    async def hang():
+        await asyncio.sleep(2)
+        return "never"
+
+    out = await orchestrator._guarded(Trace("deadline"), "extract", hang(), lambda: "fallback", breaks, degraded)
+    assert out == "fallback" and degraded == ["extract"]
+    assert breaks[0].found == "TimeoutError"
+    assert "timed out" in breaks[0].note
+
+
+async def test_corrupt_replay_file_is_a_miss_not_a_fallback(tmp_path):
+    import json
+
+    from pydantic import ValidationError
+    from triage.llm import LLM
+    from triage.schemas import RequirementsExtraction
+    from triage.trace import Trace
+    from fake_llm import FakeAnthropic
+
+    agent, model, system, user = "extractor", "fake", "sys", "user for cache key"
+    fake = FakeAnthropic()
+    llm = LLM(Trace("cache"), fake, cache=True, cache_dir=tmp_path)
+    key = llm._key(agent, model, system, user, RequirementsExtraction.__name__)
+    path = tmp_path / f"{key}.json"
+    path.write_text("{not-json")
+
+    out = await llm.structured(agent, model, system, user, RequirementsExtraction, cache=True)
+    assert isinstance(out, RequirementsExtraction)
+    assert len(fake.messages.calls) == 1
+    assert llm.cache_hits == []  # corrupt file must not count as a hit
+    # corrupt entry replaced with a usable result under the same key
+    saved = json.loads(path.read_text())
+    assert RequirementsExtraction.model_validate(saved["output"]) == out
+
+    # second call with the same inputs must replay the repaired file
+    out2 = await llm.structured(agent, model, system, user, RequirementsExtraction, cache=True)
+    assert out2 == out and len(fake.messages.calls) == 1 and llm.cache_hits == ["extractor"]
+
+
+async def test_max_tokens_cut_off_skips_schema_retry():
+    from types import SimpleNamespace
+
+    import pytest
+    from pydantic import ValidationError
+    from triage.llm import LLM
+    from triage.schemas import FitAssessment
+    from triage.trace import Trace
+
+    class CutOff:
+        def __init__(self):
+            self.messages = self
+            self.calls = 0
+
+        async def create(self, **kw):
+            self.calls += 1
+            return SimpleNamespace(
+                content=[SimpleNamespace(type="text", text='{"coverage": [')],  # truncated JSON
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1, cache_read_input_tokens=0),
+                stop_reason="max_tokens",
+            )
+
+    client = SimpleNamespace(messages=CutOff())
+    llm = LLM(Trace("cut"), client, cache=False)
+    with pytest.raises(ValidationError):
+        await llm.structured("judge", "fake", "sys", "user", FitAssessment)
+    assert client.messages.calls == 1  # no second attempt when stop_reason is max_tokens
+
+
+async def test_web_search_error_is_not_shown_as_no_matches(monkeypatch):
+    from types import SimpleNamespace
+
+    import httpx
+    from triage import web
+
+    class FakeClient:
+        async def call_tool(self, name, args):
+            return SimpleNamespace(content=[SimpleNamespace(text='{"error":"QuotaError","detail":"SAM.gov daily quota reached for this key."}')])
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    monkeypatch.setattr(web.orchestrator, "connect", lambda: FakeClient())
+    transport = httpx.ASGITransport(app=web.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        res = await c.get("/api/opportunities?keywords=peo")
+    assert res.status_code == 502
+    assert "quota" in res.json()["detail"].lower()

@@ -212,16 +212,34 @@ def load_run(path: str | Path) -> RunResult:
     return RunResult.model_validate_json(Path(path).read_text())
 
 
+# Cap each model stage so a hung upstream can't leave the UI spinning for ~15–45 minutes
+# (SDK timeout × retries × three stages). The deterministic fallback still runs.
+STAGE_DEADLINE_S = 120
+
+
+def _fallback_note(exc: BaseException) -> str:
+    """Short, user-facing reason for a model-stage fallback. Never dump raw schema error text."""
+    from pydantic import ValidationError
+
+    if isinstance(exc, TimeoutError):  # asyncio.TimeoutError is an alias of TimeoutError on 3.11+
+        return f"Model step timed out after {STAGE_DEADLINE_S}s; used the deterministic fallback."
+    if isinstance(exc, ValidationError):
+        n = exc.error_count()
+        return (f"Claude's output didn't match the schema ({n} error{'s' if n != 1 else ''}); "
+                "used the deterministic fallback.")
+    return f"Model step failed; used the deterministic fallback. {redact(str(exc))[:160]}"
+
+
 async def _guarded(trace: Trace, stage: str, coro: Any, fallback: Any, breaks: list[Break], degraded: list[str]):
-    """Run a model step. If it still fails after the SDK's retries, use the deterministic fallback,
-    log a break, and keep going. The run never dies because one model call did."""
+    """Run a model step. If it still fails after the SDK's retries (or the stage deadline), use the
+    deterministic fallback, log a break, and keep going. The run never dies because one model call did."""
     try:
-        return await coro
+        return await asyncio.wait_for(coro, timeout=STAGE_DEADLINE_S)
     except Exception as exc:  # noqa: BLE001 - any model failure takes the same safe path
-        trace.emit(stage, "fallback", summary=f"{type(exc).__name__}: {str(exc)[:160]}")
+        note = _fallback_note(exc)
+        trace.emit(stage, "fallback", summary=note[:160])
         breaks.append(Break(stage=stage, field="model_step", system_of_record=None, found=type(exc).__name__,
-                            resolution="needs_review",
-                            note=f"Model step failed; used the deterministic fallback. {str(exc)[:200]}"))
+                            resolution="needs_review", note=note))
         degraded.append(stage)
         return fallback()
 
