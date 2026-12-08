@@ -81,6 +81,7 @@ class RunResult(BaseModel):
     narrative: Narrative
     narrative_grounding: grounding.GroundingReport
     breaks: list[Break]
+    sources: dict[str, str]  # full text of every cited paragraph, so the UI can show the evidence
     degraded: list[str]  # model stages that failed and used a deterministic fallback
     audit: Audit
     elapsed_s: float
@@ -134,7 +135,8 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
                             resolution="needs_review", note="Only SAM.gov metadata is available; requirements "
                             "and clearance levels will be unknown."))
     input_hash = hashlib.sha256(json.dumps([meta, documents], sort_keys=True).encode()).hexdigest()[:16]
-    trace.stage("ingest", "done", f"{len(opp['documents'])} documents, {len(paragraphs)} paragraphs")
+    trace.stage("ingest", "done", f"{len(opp['documents'])} documents, {len(paragraphs)} paragraphs",
+                documents=len(opp["documents"]), paragraphs=len(paragraphs))
 
     # 2 normalize ---------------------------------------------------------
     facts = rules.normalize(meta)
@@ -220,6 +222,11 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
                          note="Failed the final citation check.") for c in removed]
     trace.stage("verify", "done", f"{report.passed}/{report.checked} claims verified")
 
+    cited = {c.paragraph_id for r in req.requirements for c in r.citations}
+    cited |= {c.paragraph_id for g in gate_results for c in g.citations}
+    cited |= {c.paragraph_id for s in grounding.SECTIONS for cl in getattr(narrative, s) for c in cl.citations}
+    sources = {pid: paragraphs[pid] for pid in sorted(cited) if pid in paragraphs}
+
     audit = Audit(
         input_hash=input_hash,
         prompt_version=PROMPT_VERSION,
@@ -232,7 +239,7 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
     return RunResult(
         run_id=trace.run_id, facts=facts, opportunity=meta, requirements=req, requirements_grounding=req_report,
         intel=verified, model_scores=ms, decision=decision, narrative=narrative, narrative_grounding=report,
-        breaks=breaks, degraded=degraded, audit=audit, elapsed_s=trace.elapsed(), cost=trace.cost(),
+        breaks=breaks, sources=sources, degraded=degraded, audit=audit, elapsed_s=trace.elapsed(), cost=trace.cost(),
         events=trace.events,
     )
 

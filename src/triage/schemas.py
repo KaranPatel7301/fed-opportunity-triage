@@ -175,6 +175,12 @@ class GateResult(BaseModel):
     status: Literal["pass", "fail", "unknown"]
     reasoning: str
     decided_by: DecidedBy = "code"
+    # evidence for the UI: what the notice requires, what the company has, and where that came from
+    requires: str | None = None
+    company: str | None = None
+    sam_field: str | None = None  # structured SAM.gov field that decided it, e.g. typeOfSetAside
+    sam_value: str | None = None
+    citations: list[Citation] = Field(default_factory=list)  # document paragraphs that decided it
 
 
 class ScoreLine(BaseModel):

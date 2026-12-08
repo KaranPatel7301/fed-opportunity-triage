@@ -79,6 +79,39 @@
   .empty { color:var(--faint); }
   #tip { position:fixed; max-width:440px; background:#111827; color:#f9fafb; padding:8px 10px; border-radius:6px; font-size:12px; display:none; pointer-events:none; z-index:9; }
   .cols { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+
+  /* opportunity cards: IDs never overflow; full value stays in title + data-id */
+  .opp .m { overflow-wrap:anywhere; }
+  .opp .id { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:11px; color:var(--faint); }
+  /* notice header in the brief */
+  .notice h2 { font-size:17px; line-height:1.3; margin:0 0 4px; text-transform:none; letter-spacing:0; color:var(--ink); }
+  .notice .meta { font-size:12.5px; color:var(--soft); display:flex; flex-wrap:wrap; gap:4px 12px; }
+  .notice .meta code { font-size:11.5px; background:var(--bg); padding:0 4px; border-radius:4px; user-select:all; overflow-wrap:anywhere; }
+  .status { margin-top:14px; display:flex; align-items:center; gap:10px; font-size:14px; color:var(--soft); }
+  .spin { width:14px; height:14px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:spin .8s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  /* decision summary */
+  .decision { margin-top:12px; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .decision .top { display:flex; gap:14px; align-items:center; padding:12px 14px; }
+  .decision .why { padding:10px 14px 12px; border-top:1px solid var(--line); background:#fbfbfc; }
+  .decision .lead { font-size:14.5px; font-weight:600; margin:0 0 6px; color:var(--ink); }
+  .ev-list { margin:0; padding-left:18px; font-size:13.5px; color:var(--ink); }
+  .ev-list li { margin:4px 0; }
+  .ev-list .vs { color:var(--soft); }
+  button.src { font:inherit; font-size:11.5px; border:1px solid #c7d2fe; background:#eef2ff; color:#3730a3; border-radius:5px; padding:0 6px; margin-left:4px; cursor:pointer; white-space:nowrap; }
+  button.src.field { border-color:#99d5cb; background:var(--code-bg); color:var(--code); }
+  button.src:hover { filter:brightness(.96); }
+  .notes .note { margin-top:8px; padding:7px 10px; font-size:12.5px; }
+  /* source viewer */
+  #viewer { position:fixed; right:24px; bottom:24px; width:min(520px, 44vw); max-height:60vh; overflow:auto; background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:0 12px 32px rgba(20,33,61,.18); padding:14px 16px; display:none; z-index:5; }
+  #viewer .vh { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px; }
+  #viewer .vh b { font-size:13px; }
+  #viewer .vx { border:none; background:none; font-size:18px; cursor:pointer; color:var(--soft); }
+  #viewer p { margin:0; font-size:13.5px; line-height:1.55; }
+  #viewer mark { background:#fde68a; padding:0 1px; }
+  #viewer .fld { font-family:ui-monospace, Menlo, monospace; font-size:13px; }
+  details.more { margin-top:18px; }
+  details.more > summary { cursor:pointer; font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--soft); font-weight:600; }
 </style>
 </head>
 <body>
@@ -109,15 +142,28 @@
   </section>
 </main>
 <div id="tip"></div>
+<div id="viewer" role="dialog" aria-label="Source"></div>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const byPill = by => by === "code" ? '<span class="pill code">code</span>' : by === "model" ? '<span class="pill model">model</span>' : '<span class="pill both">code + model</span>';
 const money = v => v == null ? "n/a" : "$" + Math.round(v).toLocaleString();
+const shortId = id => id.length > 14 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id;
+const human = s => String(s ?? "").replace(/_/g, " ");
+const pretty = s => human(s).replace(/\b8a\b/g, "8(a)").replace(/\bts sci\b/g, "TS/SCI").replace(/\bsdvosb\b/g, "SDVOSB")
+  .replace(/\bwosb\b/g, "WOSB").replace(/\bedwosb\b/g, "EDWOSB").replace(/\bhubzone\b/g, "HUBZone").replace(/\bvosb\b/g, "VOSB");
 let STAGES = [];
+const OPPS = {};                                   // noticeId -> summary from the list
+const active = { token: 0, src: null, sources: {} }; // the one run whose events may touch the screen
+
+async function getJSON(url, opts) {
+  const res = await fetch(url, opts);
+  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+  return res.json();
+}
 
 async function init() {
-  STAGES = await (await fetch("/api/stages")).json();
+  STAGES = await getJSON("/api/stages");
   drawStages({});
   loadOpps();
 }
@@ -136,95 +182,198 @@ async function loadOpps(keywords) {
   let list;
   try { list = await getJSON("/api/opportunities" + (keywords ? "?keywords=" + encodeURIComponent(keywords) : "")); }
   catch (err) { $("opps").innerHTML = `<div class="note bad">Could not load opportunities: ${esc(err.message)}</div>`; return; }
+  list = list.filter(o => o && o.noticeId);
+  list.forEach(o => OPPS[o.noticeId] = o);
   $("opps").className = "";
   $("opps").innerHTML = list.length ? list.map(o => `
-    <div class="opp" data-id="${esc(o.noticeId)}">
+    <div class="opp" data-id="${esc(o.noticeId)}" tabindex="0">
       <div class="t">${esc(o.title)}</div>
-      <div class="m">${esc(o.noticeId)} · NAICS ${esc(o.naicsCode)} · due ${esc((o.responseDeadLine || "").slice(0, 10))}</div>
+      <div class="m">Due ${esc((o.responseDeadLine || "").slice(0, 10) || "n/a")} · NAICS ${esc(o.naicsCode || "n/a")}</div>
       <div class="m">${esc(o.setAside || "No set-aside")}</div>
+      <div class="m id" title="${esc(o.noticeId)}">${esc(shortId(o.noticeId))}</div>
     </div>`).join("") : '<div class="empty">No matches.</div>';
-  document.querySelectorAll(".opp").forEach(el => el.onclick = () => run(el.dataset.id, el));
+  document.querySelectorAll(".opp").forEach(el => {
+    el.onclick = () => run(el.dataset.id, el);
+    el.onkeydown = e => { if (e.key === "Enter") run(el.dataset.id, el); };
+  });
 }
 
-async function getJSON(url, opts) {
-  const res = await fetch(url, opts);
-  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
-  return res.json();
+/* ---------- notice header: shown the moment a notice is picked ---------- */
+function noticeHeader(o, f) {
+  const title = (f && f.title) || o.title;
+  const due = (f && f.response_deadline) || (o.responseDeadLine || "").slice(0, 10);
+  const days = f && f.days_until_deadline != null ? ` (${f.days_until_deadline} days)` : "";
+  const agency = (f && (f.agency_subtier || f.agency_toptier)) || "";
+  const parts = [
+    agency && esc(agency),
+    (o.setAside || (f && f.set_aside_category)) && `Set-aside: ${esc(o.setAside || human(f.set_aside_category))}`,
+    due && `Due ${esc(due)}${days}`,
+    `<code title="Full notice ID">${esc(o.noticeId || f.notice_id)}</code>`,
+    o.uiLink && `<a href="${esc(o.uiLink)}" target="_blank" rel="noopener">SAM.gov</a>`,
+  ].filter(Boolean);
+  return `<div class="notice"><h2>${esc(title)}</h2><div class="meta">${parts.map(p => `<span>${p}</span>`).join("")}</div></div>`;
 }
+
+/* ---------- progress: one short line per pipeline stage ---------- */
+function statusFor(stage, phase, e, ctx) {
+  const docs = ctx.documents != null ? `${ctx.documents} document${ctx.documents === 1 ? "" : "s"}` : "the documents";
+  const lines = {
+    ingest:    { start: "Fetching the notice and its documents…", done: e.documents != null ? `Found ${docs}.` : "Documents loaded." },
+    normalize: { done: "Reading SAM.gov fields: set-aside, NAICS, deadline…" },
+    extract:   { start: `Reviewing ${docs} for requirements…` },
+    reconcile: { done: "Checking every quote against the source text…" },
+    enrich:    { start: "Looking up past awards on USAspending…" },
+    score:     { start: "Running eligibility checks and scoring fit…" },
+    write:     { done: "Assembling the brief from verified data…" },
+    verify:    { done: "Verifying every claim…" },
+  };
+  return (lines[stage] || {})[phase];
+}
+
+function setStatus(text) { const el = $("runstatus"); if (el && text) el.textContent = text; }
 
 async function run(id, el) {
-  document.querySelectorAll(".opp").forEach(e => e.classList.remove("active"));
-  el.classList.add("active");
-  const state = {}; drawStages(state); $("raw").innerHTML = "";
-  $("brief").innerHTML = '<span class="empty">Running…</span>';
+  const token = ++active.token;                 // every older run is now stale
+  if (active.src) { active.src.close(); active.src = null; }
+  hideViewer();
+  document.querySelectorAll(".opp").forEach(e => e.classList.toggle("active", e === el));
+  const o = OPPS[id] || { noticeId: id, title: id };
+  const state = {}, ctx = {};
+  drawStages(state); $("raw").innerHTML = ""; $("stats").innerHTML = "";
+  $("brief").innerHTML = noticeHeader(o) + `<div class="status"><span class="spin"></span><span id="runstatus">Starting…</span></div>`;
+
   let run_id;
-  try { ({ run_id } = await getJSON(`/api/runs/${id}?fresh=${$("fresh").checked}`, { method: "POST" })); }
-  catch (err) { $("brief").innerHTML = `<div class="note bad">Could not start the run: ${esc(err.message)}</div>`; return; }
+  try { ({ run_id } = await getJSON(`/api/runs/${encodeURIComponent(id)}?fresh=${$("fresh").checked}`, { method: "POST" })); }
+  catch (err) { if (token === active.token) $("brief").innerHTML = noticeHeader(o) + `<div class="note bad">Could not start the run: ${esc(err.message)}</div>`; return; }
+  if (token !== active.token) return;           // user picked another notice meanwhile
+
   const src = new EventSource(`/api/runs/${run_id}/events`);
+  active.src = src;
   let calls = 0, tools = 0, tokens = 0, hits = 0;
   src.onmessage = m => {
+    if (token !== active.token) return;
     const e = JSON.parse(m.data);
     if (e.kind === "llm_call") calls++;
     if (e.kind === "tool_call") tools++;
     if (e.kind === "cache_hit") hits++;
     if (e.kind === "llm_done") tokens += (e.input_tokens || 0) + (e.output_tokens || 0);
-    if (e.kind === "fallback") { state[e.agent] = { ...(state[e.agent] || {}), fb: true }; }
+    if (e.kind === "fallback") state[e.agent] = { ...(state[e.agent] || {}), fb: true };
     if (e.kind === "stage") {
+      if (e.agent === "ingest" && e.status === "done" && e.documents != null) ctx.documents = e.documents;
       const fb = (state[e.agent] || {}).fb;
-      state[e.agent] = { fb, status: e.status === "start" ? "running" : (fb ? "fallback" : "done"), summary: e.status === "start" ? "running…" : e.summary + (fb ? " · fallback used" : ""), t: e.status === "done" ? e.t : null };
+      state[e.agent] = { fb, status: e.status === "start" ? "running" : (fb ? "fallback" : "done"),
+        summary: e.status === "start" ? "running…" : e.summary + (fb ? " · fallback used" : ""), t: e.status === "done" ? e.t : null };
       drawStages(state);
+      setStatus(statusFor(e.agent, e.status, e, ctx));
     }
     $("stats").innerHTML = `<span>${e.t.toFixed(1)}s</span><span>${calls} model calls</span><span>${tools} MCP calls</span><span>${tokens.toLocaleString()} tokens</span>${hits ? `<span>${hits} replayed</span>` : ""}`;
     if (!["stage", "llm_done", "tool_result"].includes(e.kind))
       $("raw").insertAdjacentHTML("beforeend", `<div class="ev"><span>${e.t.toFixed(1)}s</span><b>${esc(e.agent)}</b><span>${esc(e.summary || e.kind)}</span></div>`);
   };
-  src.onerror = () => { src.close(); $("brief").innerHTML = '<div class="note bad">Lost connection to the server. Is <code>triage serve</code> still running?</div>'; };
+  src.onerror = () => {
+    src.close();
+    if (token === active.token) $("brief").innerHTML = noticeHeader(o) + '<div class="note bad">Lost connection to the server. Is <code>triage serve</code> still running?</div>';
+  };
   src.addEventListener("end", async () => {
     src.close();
-    try { showBrief(await getJSON(`/api/runs/${run_id}`)); }
-    catch (err) { $("brief").innerHTML = `<div class="note bad">${esc(err.message)}</div>`; }
+    if (token !== active.token) return;
+    let payload;
+    try { payload = await getJSON(`/api/runs/${run_id}`); }
+    catch (err) { if (token === active.token) $("brief").innerHTML = noticeHeader(o) + `<div class="note bad">${esc(err.message)}</div>`; return; }
+    if (token === active.token) showBrief(payload, o);
   });
 }
 
-function showBrief({ result: r, error }) {
-  if (error) { $("brief").innerHTML = `<div style="color:var(--fail)">${esc(error)}</div>`; return; }
+/* ---------- evidence: paragraph links and SAM.gov fields ---------- */
+function citeBtn(c) {
+  return `<button class="src" data-pid="${esc(c.paragraph_id)}" data-quote="${esc(c.quote)}" title="Show the source paragraph">${esc(c.paragraph_id)}</button>`;
+}
+function fieldBtn(field, value) {
+  return `<button class="src field" data-field="${esc(field)}" data-value="${esc(value)}" title="Structured SAM.gov field">${esc(field)} = ${esc(value)}</button>`;
+}
+function gateEvidence(g) {
+  return (g.citations || []).map(citeBtn).join("") + (g.sam_field ? fieldBtn(g.sam_field, g.sam_value ?? "none") : "");
+}
+const GATE_LABEL = { eligibility: "Eligibility", naics: "NAICS", clearance: "Clearance", timeline: "Timeline" };
+const gateName = g => g === "naics" ? "NAICS" : GATE_LABEL[g].toLowerCase();
+
+function summarize(r) {
+  const d = r.decision, reqs = Object.fromEntries(r.requirements.requirements.map(x => [x.id, x]));
+  const failed = d.gates.filter(g => g.status === "fail");
+  const unknown = d.gates.filter(g => g.status === "unknown");
+  if (failed.length) {
+    return {
+      lead: failed.length === 1 ? `No bid: the ${gateName(failed[0].gate)} check fails.`
+                                : `No bid: the ${failed.map(g => gateName(g.gate)).join(", ")} checks fail.`,
+      items: failed.map(g => `<b>${GATE_LABEL[g.gate]}</b>: notice requires ${esc(pretty(g.requires || "n/a"))} <span class="vs">· company has ${esc(pretty(g.company || "n/a"))}</span>${gateEvidence(g)}`),
+    };
+  }
+  if (d.recommendation === "needs_review") {
+    const open = unknown.map(g => `<b>${GATE_LABEL[g.gate]}</b>: ${esc(g.reasoning)}${gateEvidence(g)}`);
+    r.breaks.filter(b => b.resolution === "needs_review").forEach(b => open.push(`<b>${esc(b.field === "model_step" ? `${b.stage[0].toUpperCase()}${b.stage.slice(1)} step` : human(b.field))}</b>: ${esc(b.note)}`));
+    return { lead: "Needs review: no recommendation until these are resolved.", items: open.length ? open : ["The judgment scores could not be produced."] };
+  }
+  const band = d.total >= 70 ? "clears the 70-point bid line" : d.total >= 50 ? "lands between 50 and 70" : "falls below the 50-point line";
+  const reqCites = ids => ids.map(i => reqs[i]).filter(Boolean).slice(0, 3).map(x => x.citations[0]).filter(Boolean).map(citeBtn).join("");
+  // requirements behind a code-scored line, found by what the line measures
+  const PATTERNS = { compliance_readiness: /fedramp|impact level|\bil[2-6]\b|authorization|ato\b|hosting|cloud/i };
+  const linked = l => l.requirement_ids && l.requirement_ids.length ? reqCites(l.requirement_ids)
+    : PATTERNS[l.dimension] ? r.requirements.requirements.filter(x => PATTERNS[l.dimension].test(x.text)).slice(0, 2).map(x => citeBtn(x.citations[0])).join("") : "";
+  const line = (label, l) => `<b>${label}</b>: ${esc(human(l.dimension))} ${l.score}/${l.max_score} <span class="vs">· ${esc(l.reasoning)}</span>${linked(l)}`;
+  const tech = d.lines.find(l => l.dimension === "technical_match");
+  const gap = [...d.lines].sort((a, b) => a.score / a.max_score - b.score / b.max_score)[0];
+  const items = [];
+  if (tech) items.push(line("Fit", tech));
+  if (gap && gap !== tech) items.push(line("Biggest gap", gap));
+  const elig = d.gates.find(g => g.gate === "eligibility");
+  if (elig) items.push(`<b>Eligible</b>: notice requires ${esc(pretty(elig.requires))} <span class="vs">· company has ${esc(pretty(elig.company))}</span>${gateEvidence(elig)}`);
+  return { lead: `${d.total}/100 ${band}.${d.borderline ? " Borderline: within 3 points of a threshold." : ""}`, items };
+}
+
+function showBrief({ result: r, error }, o) {
+  if (error) { $("brief").innerHTML = noticeHeader(o) + `<div class="note bad">${esc(error)}</div>`; return; }
   const d = r.decision, n = r.narrative, f = r.facts;
+  active.sources = r.sources || {};
+  const opp = { ...o, uiLink: o.uiLink || r.opportunity.uiLink };
+  const sum = summarize(r);
   let k = 0;
   const cite = c => {
     const seen = new Set();
-    const p = c.citations.filter(x => !seen.has(x.paragraph_id) && seen.add(x.paragraph_id))
-      .map(x => `<sup class="c" data-tip="${esc(x.paragraph_id + ": “" + x.quote + "”")}">${++k}</sup>`).join("");
+    const p = c.citations.filter(x => !seen.has(x.paragraph_id) && seen.add(x.paragraph_id)).map(x => { ++k; return citeBtn(x); }).join("");
     const a = c.award_ids.map(id => `<sup class="c a" data-tip="${esc("USAspending award " + id)}">${esc(id.replace(/^DEMO-/, ""))}</sup>`).join("");
     return p + a;
   };
   const claims = list => list.length ? `<ul class="claims">${list.map(c => `<li class="${c.kind === "judgment" ? "judg" : ""}">${esc(c.text)}${cite(c)}</li>`).join("")}</ul>` : '<span class="empty">Nothing verified to show.</span>';
   const segs = d.lines.map(l => `<span class="${l.decided_by}" style="width:${l.score}%" title="${esc(l.dimension)} ${l.score}/${l.max_score}"></span>`).join("");
-  const gateRows = d.gates.map(g => `<tr><td>Gate: ${esc(g.gate)}</td><td class="st ${g.status}">${g.status === "pass" ? "✓ pass" : g.status === "fail" ? "✗ fail" : "? unknown"}</td><td>${byPill("code")}</td><td class="why">${esc(g.reasoning)}</td></tr>`).join("");
-  const lineRows = d.lines.map(l => `<tr><td>${esc(l.dimension.replace(/_/g, " "))}</td><td class="num">${l.score} / ${l.max_score}</td><td>${byPill(l.decided_by)}</td><td class="why">${esc(l.reasoning)}</td></tr>`).join("");
+  const st = g => g.status === "pass" ? "✓ pass" : g.status === "fail" ? "✗ fail" : "? unknown";
+  const gateRows = d.gates.map(g => `<tr><td>Gate: ${esc(g.gate)}</td><td class="st ${g.status}">${st(g)}</td><td>${byPill("code")}</td><td class="why">${esc(g.reasoning)}${gateEvidence(g)}</td></tr>`).join("");
+  const lineRows = d.lines.map(l => `<tr><td>${esc(human(l.dimension))}</td><td class="num">${l.score} / ${l.max_score}</td><td>${byPill(l.decided_by)}</td><td class="why">${esc(l.reasoning)}</td></tr>`).join("");
+  const missingRows = d.missing.map(m => `<tr><td>${esc(human(m))}</td><td class="num">not scored</td><td>${byPill("model")}</td><td class="why">Not enough to judge</td></tr>`).join("");
   const inc = r.intel.incumbents.map(i => `<tr><td>${esc(i.name)}</td><td>${i.awards.map(a => esc(a.award_id)).join("<br>")}</td><td class="num">${money(i.total_usd)}</td><td class="why">${esc(i.relevance)}</td></tr>`).join("");
-  const brk = r.breaks.map(b => `<tr><td>${esc(b.stage)}</td><td>${esc(b.field)}</td><td class="why">${esc(b.found || "")}</td><td><span class="res ${b.resolution}">${b.resolution.replace(/_/g, " ")}</span></td><td class="why">${esc(b.note)}</td></tr>`).join("");
+  const brk = r.breaks.map(b => `<tr><td>${esc(b.stage)}</td><td>${esc(b.field)}</td><td class="why">${esc(b.found || "")}</td><td><span class="res ${b.resolution}">${human(b.resolution)}</span></td><td class="why">${esc(b.note)}</td></tr>`).join("");
   const g = r.narrative_grounding, a = r.audit;
-  const missingRows = d.missing.map(m => `<tr><td>${esc(m.replace(/_/g, " "))}</td><td class="num">not scored</td><td>${byPill("model")}</td><td class="why">Model step unavailable</td></tr>`).join("");
   const notes = [
-    a.cache_hits.length
-      ? `<div class="note replay">Replayed saved Claude outputs for identical inputs (${esc(a.cache_hits.join(", "))}). No API calls, same answer as last time. Tick “Fresh run” to call Claude live.</div>`
-      : r.degraded.length ? "" : `<div class="note live">Live run: every model step called Claude.</div>`,
-    r.degraded.length ? `<div class="note bad">Fallback used for: ${esc(r.degraded.join(", "))}. Those parts come from deterministic code; check the breaks below.</div>` : "",
-    d.recommendation === "needs_review" ? `<div class="note warn">Needs review: the judgment scores are missing, so the system won’t guess a bid decision.</div>` : "",
-    d.borderline ? `<div class="note warn">Borderline: ${d.total} is within 3 points of a threshold (50 or 70). The model-scored lines could move it; a person should look closely.</div>` : "",
+    a.cache_hits.length ? `<div class="note replay">Replayed saved Claude outputs for identical inputs. No API calls. Tick “Fresh run” to call Claude live.</div>` : "",
+    r.degraded.length ? `<div class="note bad">Fallback used for: ${esc(r.degraded.join(", "))}. Those parts come from deterministic code; see the breaks below.</div>` : "",
   ].join("");
 
-  $("brief").innerHTML = notes + `
-    <div class="verdict">
-      <div class="rec ${d.recommendation}">${d.recommendation.replace(/_/g, " ").toUpperCase()}</div>
-      <div class="score">${d.missing.length ? '<small>not scored</small>' : `${d.total}<small> / 100</small>`}</div>
-      <div style="flex:1"><p class="headline">${esc(n.headline)}</p><div class="bar">${segs}</div></div>
+  $("brief").innerHTML = noticeHeader(opp, f) + `
+    <div class="decision">
+      <div class="top">
+        <div class="rec ${d.recommendation}">${human(d.recommendation).toUpperCase()}</div>
+        <div class="score">${d.missing.length ? '<small>not scored</small>' : `${d.total}<small> / 100</small>`}</div>
+        <div style="flex:1"><div class="bar">${segs}</div></div>
+      </div>
+      <div class="why">
+        <p class="lead">${esc(sum.lead)}</p>
+        <ul class="ev-list">${sum.items.map(i => `<li>${i}</li>`).join("")}</ul>
+      </div>
     </div>
-    <div style="font-size:12px;color:var(--soft);margin-top:8px">${esc(f.agency_toptier)} · NAICS ${esc(f.naics)} · set-aside ${esc(f.set_aside_category || "none")} · due ${esc(f.response_deadline)} (${f.days_until_deadline} days)${d.capped ? " · <b style='color:var(--fail)'>capped by a failed gate</b>" : ""}</div>
+    <div class="notes">${notes}</div>
 
     <h3>Decision breakdown</h3>
     <table><tr><th>Check</th><th>Result</th><th>By</th><th>Why</th></tr>${gateRows}${lineRows}${missingRows}
-      <tr class="total"><td>Total</td><td class="num">${d.total} / 100</td><td>${byPill("code")}</td><td class="why">70+ bid · 50 to 69 bid with teaming · any failed gate caps at 20</td></tr></table>
+      <tr class="total"><td>Total</td><td class="num">${d.missing.length ? "not scored" : d.total + " / 100"}</td><td>${byPill("code")}</td><td class="why">70+ bid · 50 to 69 bid with teaming · any failed gate caps at 20</td></tr></table>
 
     <h3>Breaks caught by code (${r.breaks.length})</h3>
     ${r.breaks.length ? `<table class="breaks"><tr><th>Stage</th><th>Field</th><th>Found</th><th>Resolution</th><th>Note</th></tr>${brk}</table>` : '<span class="empty">None. Every citation, award id and extracted field matched its source.</span>'}
@@ -241,14 +390,38 @@ function showBrief({ result: r, error }) {
     </div>
 
     <div class="audit">Grounding ${g.passed}/${g.checked} claims verified · ${g.removed_claims.length} removed · brief written by code ·
-      ${a.decided_by_code} decisions by code, ${a.decided_by_model} by model · input ${esc(a.input_hash)} · prompts ${esc(a.prompt_version)}
-      ${a.cache_hits.length ? " · replayed: " + esc(a.cache_hits.join(", ")) : ""} · ${r.elapsed_s}s</div>`;
+      ${a.decided_by_code} decisions by code, ${a.decided_by_model} by model · input ${esc(a.input_hash)} · prompts ${esc(a.prompt_version)} · ${r.elapsed_s}s</div>`;
 
   document.querySelectorAll("sup.c").forEach(el => {
     el.onmousemove = ev => { const t = $("tip"); t.textContent = el.dataset.tip; t.style.display = "block"; t.style.left = Math.min(ev.clientX + 12, innerWidth - 460) + "px"; t.style.top = ev.clientY + 14 + "px"; };
     el.onmouseleave = () => $("tip").style.display = "none";
   });
 }
+
+/* ---------- source viewer ---------- */
+function highlight(text, quote) {
+  const norm = s => s.replace(/\s+/g, " ");
+  const t = norm(text), q = norm(quote || "").replace(/\.$/, "");
+  const i = q ? t.toLowerCase().indexOf(q.toLowerCase()) : -1;
+  if (i < 0) return esc(t);
+  return esc(t.slice(0, i)) + "<mark>" + esc(t.slice(i, i + q.length)) + "</mark>" + esc(t.slice(i + q.length));
+}
+function showViewer(html) { $("viewer").innerHTML = html; $("viewer").style.display = "block"; $("viewer").querySelector(".vx").onclick = hideViewer; }
+function hideViewer() { $("viewer").style.display = "none"; }
+document.addEventListener("click", e => {
+  const b = e.target.closest("button.src");
+  if (!b) return;
+  if (b.dataset.pid) {
+    const text = active.sources[b.dataset.pid];
+    showViewer(`<div class="vh"><b>Source paragraph ${esc(b.dataset.pid)}</b><button class="vx" aria-label="Close">×</button></div>
+      <p>${text ? highlight(text, b.dataset.quote) : `<i>Paragraph text not available.</i> Quoted: “${esc(b.dataset.quote)}”`}</p>`);
+  } else {
+    showViewer(`<div class="vh"><b>SAM.gov structured field</b><button class="vx" aria-label="Close">×</button></div>
+      <p class="fld">${esc(b.dataset.field)} = ${esc(b.dataset.value)}</p>
+      <p style="margin-top:8px;color:var(--soft)">Read directly from the SAM.gov notice record by code (the system of record), not from the documents.</p>`);
+  }
+});
+document.addEventListener("keydown", e => { if (e.key === "Escape") hideViewer(); });
 
 $("q").addEventListener("keydown", e => { if (e.key === "Enter") loadOpps(e.target.value); });
 init();

@@ -254,46 +254,61 @@ def gates(facts: Facts, req: RequirementsExtraction, profile: dict[str, Any]) ->
     out: list[GateResult] = []
 
     cat = facts.set_aside_category
+    held = ", ".join(sorted(certs)) or "no certifications"
+    sa = {"sam_field": "typeOfSetAside", "sam_value": facts.set_aside_code or "none", "company": held}
     if facts.set_aside_code and cat is None:
-        out.append(GateResult(gate="eligibility", status="unknown",
-                              reasoning=f"Unrecognized set-aside code {facts.set_aside_code}."))
+        out.append(GateResult(gate="eligibility", status="unknown", requires=f"set-aside code {facts.set_aside_code}",
+                              reasoning=f"Unrecognized set-aside code {facts.set_aside_code}.", **sa))
     elif cat is None:
-        out.append(GateResult(gate="eligibility", status="pass", reasoning="No set-aside (full and open)."))
+        out.append(GateResult(gate="eligibility", status="pass", requires="no set-aside (full and open)",
+                              reasoning="No set-aside (full and open).", **sa))
     else:
         ok = cat in certs
-        out.append(GateResult(gate="eligibility", status="pass" if ok else "fail",
-                              reasoning=f"Set-aside requires {cat}; company holds {sorted(certs) or 'none'}."))
+        out.append(GateResult(gate="eligibility", status="pass" if ok else "fail", requires=f"{cat} set-aside",
+                              reasoning=f"Set-aside requires {cat}; company holds {held}.", **sa))
 
     registered = [str(n) for n in profile.get("naics_registered", [])]
+    nc = {"sam_field": "naicsCode", "sam_value": facts.naics or "none",
+          "company": "registered under " + ", ".join(registered)}
     if not facts.naics:
-        out.append(GateResult(gate="naics", status="unknown", reasoning="No NAICS on the notice."))
+        out.append(GateResult(gate="naics", status="unknown", reasoning="No NAICS on the notice.", **nc))
     else:
         ok = facts.naics in registered
-        out.append(GateResult(gate="naics", status="pass" if ok else "fail",
-                              reasoning=f"Notice NAICS {facts.naics} {'is' if ok else 'is not'} in registered list."))
+        out.append(GateResult(gate="naics", status="pass" if ok else "fail", requires=f"NAICS {facts.naics}",
+                              reasoning=f"Notice NAICS {facts.naics} {'is' if ok else 'is not'} in registered list.",
+                              **nc))
 
     need_f, have_f = req.facility_clearance_level, profile.get("facility_clearance", "none")
     need_p, have_p = req.personnel_clearance_level, profile.get("max_personnel_clearance", "none")
+    clr_cites = [c for r in req.requirements if r.category in ("security", "personnel")
+                 and re.search(r"clearance|secret|investigation|tier|public trust|\bfcl\b|sci", r.text, re.I)
+                 for c in r.citations][:3]
+    cl = {"requires": f"facility {need_f.replace('_', ' ')}, personnel {need_p.replace('_', ' ')}",
+          "company": f"facility {have_f.replace('_', ' ')}, personnel up to {have_p.replace('_', ' ')}",
+          "citations": clr_cites}
     if "not_stated" in (need_f, need_p):
         unstated = [n for n, v in (("facility", need_f), ("personnel", need_p)) if v == "not_stated"]
         rf, rp = _rank(FACILITY_ORDER, need_f), _rank(PERSONNEL_ORDER, need_p)
         fail = (rf is not None and rf > _rank(FACILITY_ORDER, have_f)) or (
             rp is not None and rp > _rank(PERSONNEL_ORDER, have_p))
         out.append(GateResult(gate="clearance", status="fail" if fail else "unknown",
-                              reasoning=f"{' and '.join(unstated).capitalize()} clearance not stated in the documents."))
+                              reasoning=f"{' and '.join(unstated).capitalize()} clearance not stated in the documents.",
+                              **cl))
     else:
         f_ok = _rank(FACILITY_ORDER, need_f) <= _rank(FACILITY_ORDER, have_f)
         p_ok = _rank(PERSONNEL_ORDER, need_p) <= _rank(PERSONNEL_ORDER, have_p)
         out.append(GateResult(gate="clearance", status="pass" if f_ok and p_ok else "fail",
                               reasoning=f"Needs facility {need_f} / personnel {need_p}; "
-                                        f"company has facility {have_f} / personnel {have_p}."))
+                                        f"company has facility {have_f} / personnel {have_p}.", **cl))
 
     d = facts.days_until_deadline
+    tl = {"sam_field": "responseDeadLine", "sam_value": facts.response_deadline or "none",
+          "requires": f"at least {MIN_DAYS} days to respond"}
     if d is None:
-        out.append(GateResult(gate="timeline", status="unknown", reasoning="No response deadline on the notice."))
+        out.append(GateResult(gate="timeline", status="unknown", reasoning="No response deadline on the notice.", **tl))
     else:
-        out.append(GateResult(gate="timeline", status="pass" if d >= MIN_DAYS else "fail",
-                              reasoning=f"{d} days until the deadline (minimum {MIN_DAYS})."))
+        out.append(GateResult(gate="timeline", status="pass" if d >= MIN_DAYS else "fail", company=f"{d} days left",
+                              reasoning=f"{d} days until the deadline (minimum {MIN_DAYS}).", **tl))
     return out
 
 
