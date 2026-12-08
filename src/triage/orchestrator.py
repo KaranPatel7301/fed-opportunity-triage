@@ -23,7 +23,7 @@ import os
 import re
 import sys
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, AsyncIterator
 
 from mcp import Client
@@ -81,6 +81,7 @@ class RunResult(BaseModel):
     narrative: Narrative
     narrative_grounding: grounding.GroundingReport
     breaks: list[Break]
+    award_ids_seen: list[str] = []  # every award row USAspending returned during this run
     sources: dict[str, str]  # full text of every cited paragraph, so the UI can show the evidence
     degraded: list[str]  # model stages that failed and used a deterministic fallback
     audit: Audit
@@ -107,7 +108,11 @@ async def _guarded(trace: Trace, stage: str, coro: Any, fallback: Any, breaks: l
         return fallback()
 
 
-async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | None = None) -> RunResult:
+async def triage_one(
+    notice_id: str, client: Client, trace: Trace, llm: LLM | None = None, as_of: date | None = None
+) -> RunResult:
+    """Run one notice through the eight stages. as_of pins "today" so day counts (and therefore
+    the timeline gate and the model inputs) are reproducible; default is the real date."""
     llm = llm or LLM(trace)
     tools = McpTools(client, trace)
     await tools.load()
@@ -139,7 +144,8 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
                 documents=len(opp["documents"]), paragraphs=len(paragraphs))
 
     # 2 normalize ---------------------------------------------------------
-    facts = rules.normalize(meta)
+    facts = rules.normalize(meta, as_of)
+    meta["daysUntilDeadline"] = facts.days_until_deadline  # model inputs follow the pinned date
     trace.stage("normalize", "done", f"set-aside {facts.set_aside_category or 'none'}, NAICS {facts.naics}, "
                                      f"{facts.days_until_deadline} days left")
 
@@ -239,7 +245,7 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
     return RunResult(
         run_id=trace.run_id, facts=facts, opportunity=meta, requirements=req, requirements_grounding=req_report,
         intel=verified, model_scores=ms, decision=decision, narrative=narrative, narrative_grounding=report,
-        breaks=breaks, sources=sources, degraded=degraded, audit=audit, elapsed_s=trace.elapsed(), cost=trace.cost(),
+        breaks=breaks, award_ids_seen=sorted(rules.parse_award_rows(tools.history)), sources=sources, degraded=degraded, audit=audit, elapsed_s=trace.elapsed(), cost=trace.cost(),
         events=trace.events,
     )
 
