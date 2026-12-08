@@ -93,7 +93,7 @@ def narrative(bad: bool) -> dict[str, Any]:
 
 REQUIREMENTS_2 = {
     "scope_summary": "Army wants structured cabling and fiber installed in a SCIF at Redstone Arsenal.",
-    "set_aside_text": "8(a) Set-Aside", "naics": "238210", "response_deadline": "2026-12-22",
+    "set_aside_text": "8(a) Set-Aside", "naics": "238210", "response_deadline": "2027-01-22",
     "facility_clearance_level": "top_secret", "personnel_clearance_level": "ts_sci", "hosting_level": "none",
     "evaluation_basis": None,
     "requirements": [

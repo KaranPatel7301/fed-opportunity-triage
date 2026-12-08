@@ -116,6 +116,17 @@ class SamClient:
                 hit = self._local_search(keywords, naics, set_aside)
         return [summarize(o) for o in hit[:limit]]
 
+    def saved(self) -> list[dict[str, Any]]:
+        """Opportunities already on disk (demo fixtures + anything fetched before). No API call.
+        Expired notices are dropped, except fixtures, which are demo data."""
+        fixture_ids = {p.stem for p in (self.fixtures / "opportunities").glob("*.json")}
+        out = []
+        for opp in self._fixture_opps():
+            days = deadline_days(opp)
+            if opp["noticeId"] in fixture_ids or days is None or days >= 0:
+                out.append(summarize(opp) | {"daysUntilDeadline": days, "fixture": opp["noticeId"] in fixture_ids})
+        return out
+
     def _local_search(self, keywords, naics, set_aside) -> list[dict[str, Any]]:
         words = [w.lower() for w in re.findall(r"\w+", keywords or "")]
         results = []

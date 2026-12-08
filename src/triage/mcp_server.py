@@ -85,6 +85,16 @@ def search_opportunities(
 
 
 @server.tool()
+def list_saved_opportunities() -> list[dict[str, Any]]:
+    """Opportunities already fetched and saved locally (no SAM.gov request). Use this before
+    search_opportunities when you only need something already seen."""
+    try:
+        return sam.saved()
+    except Exception as exc:  # noqa: BLE001
+        return [_err(exc)]
+
+
+@server.tool()
 def get_opportunity(notice_id: str) -> dict[str, Any]:
     """Metadata for one opportunity: agency, dates, NAICS, set-aside, contacts, place of
     performance, and the list of documents available for read_document."""

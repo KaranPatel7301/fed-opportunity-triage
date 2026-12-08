@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 
 from triage import orchestrator
+from triage.config import settings
 from triage.llm import LLM
 from triage.trace import Trace
 
@@ -25,9 +26,22 @@ def index() -> FileResponse:
 
 @app.get("/api/opportunities")
 async def opportunities(keywords: str | None = None):
+    """No keywords: notices already saved locally, no SAM.gov request. Keywords: a live search
+    (one SAM.gov request per new search per day; results are saved and show up here afterwards)."""
     async with orchestrator.connect() as client:
-        result = await client.call_tool("search_opportunities", {"keywords": keywords, "days_back": 60, "limit": 20})
-    return [json.loads(c.text) for c in result.content if getattr(c, "text", None)]
+        if keywords:
+            result = await client.call_tool("search_opportunities", {"keywords": keywords, "days_back": 60, "limit": 20})
+        else:
+            result = await client.call_tool("list_saved_opportunities", {})
+    rows = [json.loads(c.text) for c in result.content if getattr(c, "text", None)]
+    rows = [r for r in rows if isinstance(r, dict) and r.get("noticeId")]
+    triaged = {p.name.rsplit("-", 2)[0] for p in settings.runs_dir.glob("*.json")} if settings.runs_dir.exists() else set()
+    for r in rows:
+        r["triaged"] = r["noticeId"] in triaged
+    # already triaged first, then demo fixtures, then notices with documents, then soonest deadline
+    rows.sort(key=lambda r: (not r["triaged"], not r.get("fixture"), not r.get("attachments"),
+                             r.get("daysUntilDeadline") if r.get("daysUntilDeadline") is not None else 10**6))
+    return rows
 
 
 @app.get("/api/stages")

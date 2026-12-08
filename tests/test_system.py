@@ -289,3 +289,10 @@ async def test_zero_requirements_means_needs_review_not_a_guess():
         r = await orchestrator.triage_one("DEMO-0001", client, trace, LLM(trace, fake, cache=False))
     assert r.model_scores is None and r.decision.recommendation == "needs_review"
     assert any(b.field == "requirements" for b in r.breaks)
+
+
+async def test_saved_list_needs_no_sam_request_and_includes_fixtures():
+    async with Client(server) as c:
+        rows = [json.loads(b.text) for b in (await c.call_tool("list_saved_opportunities", {})).content]
+    ids = {r["noticeId"] for r in rows}
+    assert {"DEMO-0001", "DEMO-0002"} <= ids and all(r["fixture"] for r in rows if r["noticeId"].startswith("DEMO"))
