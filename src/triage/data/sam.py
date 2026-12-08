@@ -16,7 +16,15 @@ from typing import Any
 import httpx
 
 from triage.config import settings
-from triage.data.cache import DiskCache, QuotaError, cache_key
+from triage.data.cache import (
+    DiskCache,
+    MissingKey,
+    NotFound,
+    OfflineMiss,
+    QuotaError,
+    SourceUnavailable,
+    cache_key,
+)
 from triage.data.documents import Document, extract_text, to_document
 
 SEARCH_URL = "https://api.sam.gov/opportunities/v2/search"
@@ -58,16 +66,22 @@ class SamClient:
     # ---------- network ----------
     def _get(self, url: str, params: dict[str, Any] | None = None) -> httpx.Response:
         if not settings.live:
-            raise QuotaError("Offline mode: not in fixtures or cache. Set TRIAGE_MODE=live to fetch.")
+            raise OfflineMiss("Offline mode: not in fixtures or cache. Set TRIAGE_MODE=live to fetch.")
         if not settings.sam_api_key:
-            raise QuotaError("SAM_API_KEY is not set.")
+            raise MissingKey("SAM_API_KEY is not set.")
         # merge, don't replace: SAM.gov's description links already carry ?noticeid=...
         full = httpx.URL(url).copy_merge_params({**(params or {}), "api_key": settings.sam_api_key})
-        resp = httpx.get(full, timeout=60, follow_redirects=True)
+        # httpx error messages include the full URL, which carries the key: raise our own instead,
+        # without chaining, so neither the message nor a traceback repeats it
+        try:
+            resp = httpx.get(full, timeout=60, follow_redirects=True)
+        except httpx.HTTPError as exc:
+            raise SourceUnavailable(f"SAM.gov could not be reached ({type(exc).__name__})") from None
         self.calls_made += 1
         if resp.status_code == 429:
             raise QuotaError("SAM.gov daily quota reached for this key.")
-        resp.raise_for_status()
+        if resp.is_error:
+            raise SourceUnavailable(f"SAM.gov returned HTTP {resp.status_code}") from None
         return resp
 
     # ---------- opportunities ----------
@@ -178,7 +192,7 @@ class SamClient:
             },
         ).json().get("opportunitiesData", [])
         if not data:
-            raise KeyError(f"No opportunity with noticeId {notice_id}")
+            raise NotFound(f"SAM.gov has no notice {notice_id} posted in the last year")
         self._remember(data[0])
         return data[0]
 

@@ -345,7 +345,7 @@ def test_failed_description_is_skipped_not_fatal(monkeypatch, tmp_path):
     opp = {"noticeId": "N1", "title": "t", "description": "https://api.sam.gov/x?noticeid=N1", "resourceLinks": []}
     client._remember(opp)
     docs, problems = client.get_documents("N1")
-    assert docs == [] and problems and problems[0].startswith("description: HTTPStatusError")
+    assert docs == [] and problems == ["description: SourceUnavailable: SAM.gov returned HTTP 400"]  # no URL, no key
 
 
 async def test_zero_requirements_means_needs_review_not_a_guess():
@@ -998,3 +998,277 @@ async def test_pinned_date_reaches_every_award_search():
     async with orchestrator.connect(in_process=True) as client:
         r2 = await orchestrator.triage_one("DEMO-0001", client, trace2, fake_llm_for(trace2), as_of=date(2026, 12, 8))
     assert (r2.audit.awards_hash, r2.audit.profile_hash) == (r.audit.awards_hash, r.audit.profile_hash)
+
+
+# ---------- PDF passages: one page, several numbered sections ----------
+def _text_pdf(pages: list[list[str]]) -> bytes:
+    """A real text PDF (Helvetica, one text line per entry), so the test goes through pypdf the
+    same way a downloaded PWS does. pypdf ends each line with a newline and leaves no blank lines."""
+    def esc(s: str) -> str:
+        return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    kids = []
+    for lines in pages:
+        body = "BT /F1 10 Tf 14 TL 72 720 Td " + " ".join(f"({esc(line)}) Tj T*" for line in lines) + " ET"
+        objs.append(f"<< /Length {len(body)} >>\nstream\n{body}\nendstream")
+        objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {len(objs)} 0 R "
+                    "/Resources << /Font << /F1 3 0 R >> >> >>")
+        kids.append(len(objs))
+    objs[1] = f"<< /Type /Pages /Kids [{' '.join(f'{k} 0 R' for k in kids)}] /Count {len(kids)} >>"
+    out, offsets = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n{o}\nendobj\n".encode("latin-1")
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += "".join(f"{o:010d} 00000 n \n" for o in offsets).encode()
+    return out + f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+
+
+PWS_PAGE_1 = [
+    "3.1 Scope. The contractor shall modernize the benefits analytics platform and migrate",
+    "records created during the last three years of operations to the new pipeline.",
+    "2.5 Million records per day must be processed with full lineage.",  # starts like a heading; isn't one
+    "3.2 Past Performance. Offerors shall submit up to three references for contracts of",
+    "similar size, scope and complexity.",
+    "3.3 Badging. PIV required.",
+    "3.4 Travel. None.",  # too short to keep alone: stays with 3.3, never dropped
+]
+PWS_PAGE_2 = ["4.1 Security. All contractor personnel shall hold an active Secret clearance at award."]
+
+
+async def _pdf_paragraphs(notice_id: str, pages: list[list[str]]) -> dict[str, str]:
+    """Bytes on disk -> SamClient.get_documents -> MCP read_document -> the paragraphs the run uses."""
+    from triage.config import settings
+    from triage.llm import McpTools
+
+    folder = settings.cache_dir / "sam" / "attachments" / notice_id
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "pws.pdf").write_bytes(_text_pdf(pages))
+    opps = settings.cache_dir / "sam" / "opportunities"
+    opps.mkdir(parents=True, exist_ok=True)
+    (opps / f"{notice_id}.json").write_text(json.dumps(
+        {"noticeId": notice_id, "title": "PDF passages", "naicsCode": "541512", "resourceLinks": []}))
+    async with orchestrator.connect(in_process=True) as client:
+        tools = McpTools(client, Trace("pdf"))
+        await tools.load()
+        opp = await tools.call_json("t", "get_opportunity", {"notice_id": notice_id})
+        pages_read, _ = await orchestrator.read_documents(tools, notice_id, opp["documents"])
+    return {pid: text for t in pages_read for pid, text in orchestrator.PARA_LINE.findall(t)}
+
+
+async def test_pdf_page_splits_at_section_headings_and_keeps_every_word():
+    from triage.agents.grounding import normalize
+
+    paras = await _pdf_paragraphs("PDF-SECTIONS", [PWS_PAGE_1, PWS_PAGE_2])
+    assert list(paras) == ["pws#p1", "pws#p2", "pws#p3", "pws#p4"]
+    assert paras["pws#p1"].startswith("3.1 Scope.") and "2.5 Million records per day" in paras["pws#p1"]
+    assert paras["pws#p2"] == ("3.2 Past Performance. Offerors shall submit up to three references for "
+                               "contracts of similar size, scope and complexity.")
+    assert paras["pws#p3"] == "3.3 Badging. PIV required. 3.4 Travel. None."
+    assert paras["pws#p4"].startswith("4.1 Security.")  # page boundary kept
+    source = " ".join(PWS_PAGE_1 + PWS_PAGE_2)
+    assert normalize(" ".join(paras.values())) == normalize(source)  # regrouped, nothing lost or edited
+    assert await _pdf_paragraphs("PDF-SECTIONS-AGAIN", [PWS_PAGE_1, PWS_PAGE_2]) == paras  # same input, same ids
+
+
+async def test_pdf_citation_resolves_to_its_own_section():
+    from triage.agents.grounding import check_extraction
+    from triage.schemas import Citation, Requirement
+
+    paras = await _pdf_paragraphs("PDF-CITE", [PWS_PAGE_1, PWS_PAGE_2])
+    wrapped = "migrate records created during the last three years"  # crosses a line break
+    assert quote_found(wrapped, paras["pws#p1"])
+    quote = "Offerors shall submit up to three references for contracts of similar size"
+    req = rules.empty_extraction().model_copy(update={"requirements": [
+        Requirement(id="R1", category="evaluation", text="Up to three similar references.",
+                    citations=[Citation(paragraph_id="pws#p2", quote=quote)]),
+        Requirement(id="R2", category="evaluation", text="Same quote, wrong section.",
+                    citations=[Citation(paragraph_id="pws#p1", quote=quote)]),
+        Requirement(id="R3", category="personnel", text="PIV badge.",
+                    citations=[Citation(paragraph_id="pws#p3", quote="PIV required")]),
+    ]})
+    kept, _, breaks = check_extraction(req, paras)
+    assert [r.id for r in kept.requirements] == ["R1", "R3"]  # the quote only verifies in 3.2's passage
+    assert [b.field for b in breaks] == ["requirement R2"]
+
+
+async def test_duration_in_another_section_cannot_set_the_past_performance_window():
+    import io
+
+    from pypdf import PdfReader
+    from triage.data.documents import to_document
+
+    paras = await _pdf_paragraphs("PDF-WINDOW", [PWS_PAGE_1, PWS_PAGE_2])
+    assert rules.recency_window(paras) == (5, None)  # "last three years" is about data migration in 3.1
+
+    # the same PDF as one block per page (parser version 1) took 3.1's duration as the window
+    pdf = _text_pdf([PWS_PAGE_1, PWS_PAGE_2])
+    old = to_document("pws", "PWS", "\n\n".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf)).pages))
+    assert len(old.paragraphs) == 2 and rules.recency_window({p.id: p.text for p in old.paragraphs})[0] == 3
+
+    # a window stated in the past performance section is still read, and cited there
+    page = [line.replace("complexity.", "complexity, performed within the last two years.") for line in PWS_PAGE_1]
+    paras = await _pdf_paragraphs("PDF-WINDOW-2", [page])
+    years, cite = rules.recency_window(paras)
+    assert years == 2 and cite.paragraph_id == "pws#p2" and cite.quote == "last two years"
+
+
+async def test_resegmented_pdf_never_replays_an_older_answer(tmp_path):
+    """The extractor's replay key covers the document text and its paragraph ids, so an answer
+    saved for the old passages is not served for the new ones. Its citations would also fail the
+    grounding check against the new passages."""
+    import io
+
+    from pypdf import PdfReader
+    from triage.agents import extractor
+    from triage.agents.grounding import check_extraction
+    from triage.data.documents import extract_text, to_document
+
+    pdf = _text_pdf([PWS_PAGE_1, PWS_PAGE_2])
+    old = to_document("pws", "PWS", "\n\n".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf)).pages))
+    new = to_document("pws", "PWS", extract_text("pws.pdf", pdf))
+    fake = FakeAnthropic()
+    llm = LLM(Trace("replay"), fake, cache=True, cache_dir=tmp_path)
+    meta = {"noticeId": "PDF-REPLAY"}
+    await extractor.extract(llm, meta, old.render())
+    await extractor.extract(llm, meta, old.render())
+    assert len(fake.messages.calls) == 1  # same passages: replayed
+    await extractor.extract(llm, meta, new.render())
+    assert len(fake.messages.calls) == 2  # new passages: asked again, not replayed
+
+    # an old answer citing 3.2's words under the old id (the whole page) does not verify any more
+    from triage.schemas import Citation, Requirement
+
+    stale = rules.empty_extraction().model_copy(update={"requirements": [Requirement(
+        id="R1", category="evaluation", text="Three references.",
+        citations=[Citation(paragraph_id="pws#p1", quote="Offerors shall submit up to three references")])]})
+    assert check_extraction(stale, {p.id: p.text for p in old.paragraphs})[0].requirements
+    assert not check_extraction(stale, {p.id: p.text for p in new.paragraphs})[0].requirements
+
+
+def test_txt_and_docx_paragraphs_are_unchanged():
+    import io
+
+    from docx import Document as Docx
+    from triage.data.documents import extract_text, to_document
+
+    # TXT: blank lines separate paragraphs; single newlines are not split, even before a heading
+    txt = "3.1 Scope. The contractor shall modernize the platform.\n3.2 Past Performance. Up to three references.\n\nSection 4 covers security requirements in full."
+    doc = to_document("t", "T", extract_text("pws.txt", txt.encode()))
+    assert [p.text[:9] for p in doc.paragraphs] == ["3.1 Scope", "Section 4"]
+
+    # DOCX: one paragraph per Word paragraph
+    d = Docx()
+    d.add_paragraph("3.1 Scope. The contractor shall modernize the platform.")
+    d.add_paragraph("3.2 Past Performance. Offerors shall submit three references.")
+    buf = io.BytesIO()
+    d.save(buf)
+    doc = to_document("w", "W", extract_text("pws.docx", buf.getvalue()))
+    assert [p.id for p in doc.paragraphs] == ["w#p1", "w#p2"] and doc.paragraphs[1].text.startswith("3.2 Past")
+
+
+# ---------- failed runs: the cause, not a wrapped exception ----------
+def _sam_answers(monkeypatch, status: int, key: str = "SECRET-KEY-123") -> None:
+    """Live SAM.gov that answers every request with one HTTP status, for the in-process server."""
+    import httpx
+    from types import SimpleNamespace
+
+    import triage.data.sam as sam_mod
+
+    real = sam_mod.settings
+    monkeypatch.setattr(sam_mod, "settings", SimpleNamespace(
+        live=True, sam_api_key=key, cache_dir=real.cache_dir, fixtures_dir=real.fixtures_dir))
+    monkeypatch.setattr(sam_mod.httpx, "get", lambda url, **kw: httpx.Response(status, request=httpx.Request("GET", url)))
+
+
+def _in_process(monkeypatch) -> None:
+    """Entry points open a stdio server; point them at the in-process one so the patches apply."""
+    real = orchestrator.connect
+    monkeypatch.setattr(orchestrator, "connect", lambda in_process=False: real(in_process=True))
+
+
+async def _web_run(notice_id: str) -> tuple[dict, str]:
+    import asyncio
+
+    import httpx
+    from triage import web
+
+    transport = httpx.ASGITransport(app=web.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        run_id = (await c.post(f"/api/runs/{notice_id}")).json()["run_id"]
+        events = (await asyncio.wait_for(c.get(f"/api/runs/{run_id}/events"), 60)).text  # returns once the stream ends
+        body = (await c.get(f"/api/runs/{run_id}")).json()
+    await asyncio.sleep(0)
+    assert not web._tasks  # the run's task was held while running and released after
+    return body, events
+
+
+def test_cli_unknown_notice_offline_exits_nonzero_with_the_reason(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "TRIAGE_MODE": "offline",
+           "TRIAGE_CACHE_DIR": str(tmp_path)}
+    p = subprocess.run([sys.executable, "-m", "triage.cli", "run", "NOPE-404"], env=env, capture_output=True,
+                       text=True, timeout=120)  # real stdio MCP server underneath
+    assert p.returncode == 1
+    assert p.stderr.strip().splitlines()[-1] == (
+        "triage run failed: Could not fetch NOPE-404: it is not saved locally and offline mode is on. "
+        "Pick a saved notice, or set TRIAGE_MODE=live with a SAM_API_KEY to fetch it.")
+    assert "Traceback" not in p.stderr and "ExceptionGroup" not in p.stderr
+
+
+async def test_web_unknown_notice_ends_the_stream_and_shows_the_reason():
+    body, events = await _web_run("NOPE-404")  # real stdio MCP server underneath
+    assert body["result"] is None
+    assert body["error"].startswith("Could not fetch NOPE-404: it is not saved locally and offline mode is on.")
+    assert '"kind": "failed"' in events and events.rstrip().endswith("event: end\ndata: {}")
+
+
+QUOTA_MESSAGE = ("Could not fetch LIVE-QUOTA: the SAM.gov daily request limit for this API key is used up. "
+                 "The limit resets tomorrow; saved notices still work.")
+
+
+def test_cli_quota_failure_exits_nonzero_with_the_reason(monkeypatch, capsys):
+    import sys
+
+    from triage import cli
+
+    _in_process(monkeypatch)
+    _sam_answers(monkeypatch, 429)
+    monkeypatch.setattr(sys, "argv", ["triage", "run", "LIVE-QUOTA"])
+    try:
+        cli.main()
+        raise AssertionError("expected a failing exit")
+    except SystemExit as exit_:
+        assert exit_.code == 1
+    err = capsys.readouterr().err
+    assert err.strip().splitlines()[-1] == f"triage run failed: {QUOTA_MESSAGE}"
+    assert "SECRET-KEY-123" not in err and "Traceback" not in err
+
+
+async def test_quota_and_outage_are_told_apart_and_never_show_the_key(monkeypatch):
+    _in_process(monkeypatch)
+    _sam_answers(monkeypatch, 429)
+    body, events = await _web_run("LIVE-QUOTA")
+    assert body["error"] == QUOTA_MESSAGE and "SECRET-KEY-123" not in events
+
+    _sam_answers(monkeypatch, 503)
+    body, events = await _web_run("LIVE-DOWN")
+    assert body["error"] == ("Could not fetch LIVE-DOWN: SAM.gov returned HTTP 503. "
+                             "Try again later; saved notices still work.")
+    assert "SECRET-KEY-123" not in body["error"] + events and "api_key" not in body["error"] + events
+
+
+async def test_web_model_stage_failure_still_returns_the_degraded_brief(monkeypatch):
+    import triage.llm
+    from fake_llm import FailingAnthropic
+
+    _in_process(monkeypatch)
+    monkeypatch.setattr(triage.llm, "AsyncAnthropic", lambda **kw: FailingAnthropic({"intel"}))
+    body, _ = await _web_run("DEMO-0001")
+    assert body["error"] is None and body["result"]["degraded"] == ["enrich"]  # a run, not a failure
+    assert body["result"]["audit"]["extra"]["parser_version"] == "2"

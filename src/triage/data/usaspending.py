@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 
 from triage.config import settings
-from triage.data.cache import DiskCache, QuotaError, cache_key
+from triage.data.cache import DiskCache, QuotaError, SourceUnavailable, cache_key
 
 AWARD_SEARCH_URL = "https://api.usaspending.gov/api/v2/search/spending_by_award/"
 FIELDS = [
@@ -74,9 +74,12 @@ class UsaSpendingClient:
         body = {"filters": filters, "fields": FIELDS, "limit": limit, "page": 1, "sort": "Award Amount", "order": "desc"}
         try:
             resp = httpx.post(AWARD_SEARCH_URL, json=body, timeout=60)
-            resp.raise_for_status()
         except httpx.HTTPError as exc:
-            raise QuotaError(f"USAspending request failed: {exc}") from exc
+            raise SourceUnavailable(f"USAspending could not be reached ({type(exc).__name__})") from None
+        if resp.status_code == 429:
+            raise QuotaError("USAspending rate limit reached")
+        if resp.is_error:
+            raise SourceUnavailable(f"USAspending returned HTTP {resp.status_code}") from None
         rows = resp.json().get("results", [])
         self.cache.put(key, rows)
         return rows

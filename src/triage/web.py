@@ -17,6 +17,7 @@ from triage.trace import Trace
 app = FastAPI(title="Federal Opportunity Triage")
 STATIC = Path(__file__).resolve().parents[2] / "web" / "static"
 _runs: dict[str, dict] = {}
+_tasks: set[asyncio.Task] = set()  # runs still in progress
 
 
 @app.get("/")
@@ -70,11 +71,15 @@ async def start(notice_id: str, fresh: bool = False):
             _runs[run_id]["result"] = json.loads(result.model_dump_json())
             _runs[run_id]["result"]["markdown"] = orchestrator.render_markdown(result)
         except Exception as exc:  # surfaced to the UI instead of dying silently
-            _runs[run_id]["error"] = f"{type(exc).__name__}: {exc}"
+            _runs[run_id]["error"] = orchestrator.failure_message(exc)
+            trace.emit("orchestrator", "failed", summary=_runs[run_id]["error"])
         finally:
-            queue.put_nowait(None)
+            queue.put_nowait(None)  # ends the event stream either way
 
-    asyncio.create_task(go())
+    # the event loop keeps only a weak reference to tasks: hold one until the run finishes
+    task = asyncio.create_task(go())
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
     return {"run_id": run_id}
 
 

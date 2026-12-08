@@ -18,7 +18,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from triage.config import settings
-from triage.data.cache import QuotaError
+from triage.data.cache import redact
 from triage.data.sam import SamClient, deadline_days, summarize
 from triage.data.usaspending import UsaSpendingClient
 
@@ -58,7 +58,9 @@ def _docs(notice_id: str):
 
 
 def _err(exc: Exception) -> dict[str, Any]:
-    return {"error": type(exc).__name__, "detail": str(exc)}
+    """Error object for a tool result. kind (offline_miss, quota, missing_key, unavailable,
+    not_found) lets the caller explain the failure; detail never carries a URL or key."""
+    return {"error": type(exc).__name__, "kind": getattr(exc, "kind", None), "detail": redact(str(exc))}
 
 
 def _keyword_list(keywords: list[str] | str | None) -> list[str] | None:
