@@ -132,6 +132,10 @@ def _date(raw: Any) -> str | None:
 def normalize(opp: dict[str, Any], today: date | None = None) -> Facts:
     today = today or date.today()
     code = (opp.get("setAsideCode") or "").strip().upper() or None
+    desc = str(opp.get("setAside") or "").lower()
+    if code in {"NONE", "NA", "N/A", "NO SET ASIDE USED", "NO SET ASIDE USED."} or "no set aside" in desc \
+            or "no set-aside" in desc:
+        code = None  # SAM.gov spells "full and open" several ways; all mean no set-aside
     deadline = _date(opp.get("responseDeadLine"))
     return Facts(
         notice_id=opp["noticeId"],

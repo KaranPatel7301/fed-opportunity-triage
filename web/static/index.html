@@ -234,6 +234,8 @@ function statusFor(stage, phase, e, ctx) {
 }
 
 function setStatus(text) { const el = $("runstatus"); if (el && text) el.textContent = text; }
+const MODEL_NAME = m => /opus/i.test(m) ? "Claude Opus" : /sonnet/i.test(m) ? "Claude Sonnet" : /haiku/i.test(m) ? "Claude Haiku" : "Claude";
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 async function run(id, el) {
   const token = ++active.token;                 // every older run is now stale
@@ -243,7 +245,7 @@ async function run(id, el) {
   const o = OPPS[id] || { noticeId: id, title: id };
   const state = {}, ctx = {};
   drawStages(state); $("raw").innerHTML = ""; $("stats").innerHTML = "";
-  $("brief").innerHTML = noticeHeader(o) + `<div class="status"><span class="spin"></span><span id="runstatus">Starting…</span></div>`;
+  $("brief").innerHTML = noticeHeader(o) + `<div class="status"><span class="spin"></span><span><span id="runstatus">Starting…</span><span id="waiting"></span></span></div>`;
 
   let run_id;
   try { ({ run_id } = await getJSON(`/api/runs/${encodeURIComponent(id)}?fresh=${$("fresh").checked}`, { method: "POST" })); }
@@ -252,11 +254,21 @@ async function run(id, el) {
 
   const src = new EventSource(`/api/runs/${run_id}/events`);
   active.src = src;
-  let calls = 0, tools = 0, tokens = 0, hits = 0;
+  let calls = 0, tools = 0, tokens = 0, hits = 0, waiting = null;
+  const started = performance.now();
+  const stats = () => {
+    const secs = ((performance.now() - started) / 1000).toFixed(1);
+    $("stats").innerHTML = `<span>${secs}s</span><span>${plural(calls, "model call")}</span><span>${plural(tools, "MCP call")}</span><span>${tokens.toLocaleString()} tokens</span>${hits ? `<span>${hits} replayed</span>` : ""}`;
+    const sub = $("waiting");
+    if (sub) sub.textContent = waiting ? ` · ${MODEL_NAME(waiting.model)} working, ${((performance.now() - waiting.at) / 1000).toFixed(0)}s` : "";
+  };
+  const ticker = setInterval(() => { if (token !== active.token) return clearInterval(ticker); stats(); }, 250);
+  src.addEventListener("end", () => clearInterval(ticker));
   src.onmessage = m => {
     if (token !== active.token) return;
     const e = JSON.parse(m.data);
-    if (e.kind === "llm_call") calls++;
+    if (e.kind === "llm_call") { calls++; waiting = { agent: e.agent, model: e.model, at: performance.now() }; }
+    if (e.kind === "llm_done" || e.kind === "cache_hit" || e.kind === "output") waiting = null;
     if (e.kind === "tool_call") tools++;
     if (e.kind === "cache_hit") hits++;
     if (e.kind === "llm_done") tokens += (e.input_tokens || 0) + (e.output_tokens || 0);
@@ -269,12 +281,12 @@ async function run(id, el) {
       drawStages(state);
       setStatus(statusFor(e.agent, e.status, e, ctx));
     }
-    $("stats").innerHTML = `<span>${e.t.toFixed(1)}s</span><span>${calls} model calls</span><span>${tools} MCP calls</span><span>${tokens.toLocaleString()} tokens</span>${hits ? `<span>${hits} replayed</span>` : ""}`;
+    stats();
     if (!["stage", "llm_done", "tool_result"].includes(e.kind))
       $("raw").insertAdjacentHTML("beforeend", `<div class="ev"><span>${e.t.toFixed(1)}s</span><b>${esc(e.agent)}</b><span>${esc(e.summary || e.kind)}</span></div>`);
   };
   src.onerror = () => {
-    src.close();
+    src.close(); clearInterval(ticker);
     if (token === active.token) $("brief").innerHTML = noticeHeader(o) + '<div class="note bad">Lost connection to the server. Is <code>triage serve</code> still running?</div>';
   };
   src.addEventListener("end", async () => {

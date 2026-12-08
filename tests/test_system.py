@@ -296,3 +296,12 @@ async def test_saved_list_needs_no_sam_request_and_includes_fixtures():
         rows = [json.loads(b.text) for b in (await c.call_tool("list_saved_opportunities", {})).content]
     ids = {r["noticeId"] for r in rows}
     assert {"DEMO-0001", "DEMO-0002"} <= ids and all(r["fixture"] for r in rows if r["noticeId"].startswith("DEMO"))
+
+
+def test_no_set_aside_spellings_mean_full_and_open():
+    for code, desc in (("NONE", "No Set aside used"), (None, "No Set aside used"), ("", None)):
+        f = rules.normalize({"noticeId": "X", "setAsideCode": code, "setAside": desc})
+        assert f.set_aside_code is None and f.set_aside_category is None
+    g = rules.gates(rules.normalize({"noticeId": "X", "setAsideCode": "NONE", "setAside": "No Set aside used"}),
+                    RequirementsExtraction.model_validate(fake_llm.REQUIREMENTS), rules.load_profile())
+    assert g[0].status == "pass"
