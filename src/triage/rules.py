@@ -284,9 +284,9 @@ def gates(facts: Facts, req: RequirementsExtraction, profile: dict[str, Any]) ->
 
     need_f, have_f = req.facility_clearance_level, profile.get("facility_clearance", "none")
     need_p, have_p = req.personnel_clearance_level, profile.get("max_personnel_clearance", "none")
-    clr_cites = [c for r in req.requirements if r.category in ("security", "personnel")
-                 and re.search(r"clearance|secret|investigation|tier|public trust|\bfcl\b|sci", r.text, re.I)
-                 for c in r.citations][:3]
+    clr_cites = list({c.paragraph_id: c for r in req.requirements if r.category in ("security", "personnel")
+                      and re.search(r"clearance|secret|investigation|tier|public trust|\bfcl\b|sci", r.text, re.I)
+                      for c in r.citations}.values())[:3]
     cl = {"requires": f"facility {need_f.replace('_', ' ')}, personnel {need_p.replace('_', ' ')}",
           "company": f"facility {have_f.replace('_', ' ')}, personnel up to {have_p.replace('_', ' ')}",
           "citations": clr_cites}

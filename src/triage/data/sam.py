@@ -75,6 +75,13 @@ class SamClient:
         """Notice IDs of the bundled synthetic opportunities. Call once per collection operation."""
         return {p.stem for p in (self.fixtures / "opportunities").glob("*.json")}
 
+    def local_attachment_count(self, notice_id: str) -> int:
+        """Attachment files already on disk (bundled for fixtures, downloaded for real notices)."""
+        for d in (self.fixtures / "attachments" / notice_id, settings.cache_dir / "sam" / "attachments" / notice_id):
+            if d.exists():
+                return sum(1 for p in d.iterdir() if p.is_file())
+        return 0
+
     def _fixture_opps(self) -> list[dict[str, Any]]:
         folder = self.fixtures / "opportunities"
         cached = settings.cache_dir / "sam" / "opportunities"
@@ -135,7 +142,10 @@ class SamClient:
             days = deadline_days(opp)
             is_fixture = opp["noticeId"] in ids
             if is_fixture or days is None or days >= 0:
-                out.append(summarize(opp, is_fixture) | {"daysUntilDeadline": days})
+                row = summarize(opp, is_fixture) | {"daysUntilDeadline": days}
+                if is_fixture:  # fixtures list no resourceLinks; their attachments are bundled files
+                    row["attachments"] = self.local_attachment_count(opp["noticeId"])
+                out.append(row)
         return out
 
     def _local_search(self, keywords, naics, set_aside) -> list[dict[str, Any]]:

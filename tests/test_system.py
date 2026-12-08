@@ -385,3 +385,20 @@ def test_bundled_fixtures_carry_no_public_url():
 
     for p in (settings.fixtures_dir / "opportunities").glob("*.json"):
         assert "uiLink" not in json.loads(p.read_text()), p.name
+
+
+def test_list_marks_screened_out_notices_and_counts_fixture_attachments():
+    from fastapi.testclient import TestClient
+
+    from triage.web import app
+
+    rows = {r["noticeId"]: r for r in TestClient(app).get("/api/opportunities").json()}
+    assert rows["DEMO-0001"]["screen"]["pass"] is True
+    assert rows["DEMO-0002"]["screen"]["pass"] is False and "8a" in rows["DEMO-0002"]["screen"]["reason"]
+    assert rows["DEMO-0001"]["attachments"] == 1  # the bundled PWS, not the empty resourceLinks
+
+
+async def test_detail_counts_loaded_attachments():
+    async with Client(server) as c:
+        opp = json.loads((await c.call_tool("get_opportunity", {"notice_id": "DEMO-0001"})).content[0].text)
+    assert opp["attachments"] == 1

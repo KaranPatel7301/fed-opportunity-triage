@@ -103,7 +103,9 @@ def get_opportunity(notice_id: str) -> dict[str, Any]:
         docs, problems = _fetch(notice_id)
     except Exception as exc:  # noqa: BLE001 - a tool returns an error object, it never crashes the client
         return _err(exc)
+    # count the attachments actually loaded, so the model never sees "0 attachments" next to a PWS
     return summarize(opp, notice_id in sam.fixture_ids()) | {
+        "attachments": sum(1 for doc_id in docs if doc_id != "desc"),
         "daysUntilDeadline": deadline_days(opp),
         "placeOfPerformance": opp.get("placeOfPerformance"),
         "pointOfContact": [

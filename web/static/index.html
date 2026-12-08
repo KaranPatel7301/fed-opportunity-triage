@@ -84,6 +84,9 @@
   .opp .m { overflow-wrap:anywhere; }
   .tag-t { display:inline-block; font-size:10.5px; font-weight:700; color:var(--code); background:var(--code-bg); border-radius:4px; padding:0 5px; margin-right:6px; }
   .tag-d { display:inline-block; font-size:10.5px; font-weight:700; color:var(--soft); background:var(--both-bg); border-radius:4px; padding:0 5px; margin-right:6px; }
+  .opp.out { opacity:.55; }
+  .opp .out-why { color:var(--fail); }
+  button.linkish { font:inherit; font-size:12px; border:none; background:none; color:#3730a3; cursor:pointer; padding:0; text-decoration:underline; }
   .opp .id { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:11px; color:var(--faint); }
   /* notice header in the brief */
   .notice h2 { font-size:17px; line-height:1.3; margin:0 0 4px; text-transform:none; letter-spacing:0; color:var(--ink); }
@@ -156,6 +159,7 @@ const human = s => String(s ?? "").replace(/_/g, " ");
 const pretty = s => human(s).replace(/\b8a\b/g, "8(a)").replace(/\bts sci\b/g, "TS/SCI").replace(/\bsdvosb\b/g, "SDVOSB")
   .replace(/\bwosb\b/g, "WOSB").replace(/\bedwosb\b/g, "EDWOSB").replace(/\bhubzone\b/g, "HUBZone").replace(/\bvosb\b/g, "VOSB");
 let STAGES = [];
+let showAll = false, lastRows = [];
 const OPPS = {};                                   // noticeId -> summary from the list
 const active = { token: 0, src: null, sources: {} }; // the one run whose events may touch the screen
 
@@ -188,16 +192,29 @@ async function loadOpps(keywords) {
   list = list.filter(o => o && o.noticeId);
   // merge, don't replace: a fixture flag seen once (saved list or search) is never lost
   list.forEach(o => { const prev = OPPS[o.noticeId] || {}; OPPS[o.noticeId] = { ...prev, ...o, fixture: !!(prev.fixture || o.fixture) }; });
-  list = list.map(o => OPPS[o.noticeId]);
+  lastRows = list.map(o => OPPS[o.noticeId]);
+  renderOpps();
+}
+
+// relevant = already triaged, a demo fixture, or passes the code screen (set-aside, NAICS, days left)
+const relevant = o => o.triaged || o.fixture || !o.screen || o.screen.pass;
+
+function renderOpps() {
+  const keep = lastRows.filter(relevant), hidden = lastRows.length - keep.length;
+  const list = showAll ? lastRows : keep;
   $("opps").className = "";
-  $("opps").innerHTML = list.length ? list.map(o => `
-    <div class="opp" data-id="${esc(o.noticeId)}" tabindex="0">
+  const toggle = hidden ? `<div style="margin:0 0 10px"><button class="linkish" id="toggleAll">${showAll ? `Hide ${hidden} screened out` : `Show ${hidden} screened out (wrong NAICS, set-aside or too little time)`}</button></div>` : "";
+  $("opps").innerHTML = toggle + (list.length ? list.map(o => `
+    <div class="opp${relevant(o) ? "" : " out"}" data-id="${esc(o.noticeId)}" tabindex="0">
       <div class="t">${esc(o.title)}</div>
       <div class="m">Due ${esc((o.responseDeadLine || "").slice(0, 10) || "n/a")} · NAICS ${esc(o.naicsCode || "n/a")}</div>
       <div class="m">${esc(o.setAside || "No set-aside")}</div>
+      ${relevant(o) ? "" : `<div class="m out-why">Screened out: ${esc(o.screen.reason)}</div>`}
       <div class="m">${o.triaged ? '<span class="tag-t">Triaged</span>' : ""}${o.fixture ? '<span class="tag-d">Demo fixture</span>' : ""}${o.attachments ? `<span class="tag-d">${o.attachments} attachment${o.attachments === 1 ? "" : "s"}</span>` : ""}<span class="id" title="${esc(o.noticeId)}">${esc(shortId(o.noticeId))}</span></div>
-    </div>`).join("") : '<div class="empty">No matches.</div>';
+    </div>`).join("") : '<div class="empty">No matches.</div>');
+  if ($("toggleAll")) $("toggleAll").onclick = () => { showAll = !showAll; renderOpps(); };
   document.querySelectorAll(".opp").forEach(el => {
+    if (el.dataset.id === active.id) el.classList.add("active");
     el.onclick = () => run(el.dataset.id, el);
     el.onkeydown = e => { if (e.key === "Enter") run(el.dataset.id, el); };
   });
@@ -242,9 +259,12 @@ function statusFor(stage, phase, e, ctx) {
 function setStatus(text) { const el = $("runstatus"); if (el && text) el.textContent = text; }
 const MODEL_NAME = m => /opus/i.test(m) ? "Claude Opus" : /sonnet/i.test(m) ? "Claude Sonnet" : /haiku/i.test(m) ? "Claude Haiku" : "Claude";
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+// first sentence, capped; the full reasoning stays in the decision breakdown table
+const short = (t, n = 140) => { const s = String(t || "").split(/(?<=\.)\s/)[0]; return s.length > n ? s.slice(0, s.lastIndexOf(" ", n)) + "…" : s; };
 
 async function run(id, el) {
   const token = ++active.token;                 // every older run is now stale
+  active.id = id;
   if (active.src) { active.src.close(); active.src = null; }
   hideViewer();
   document.querySelectorAll(".opp").forEach(e => e.classList.toggle("active", e === el));
@@ -340,7 +360,7 @@ function summarize(r) {
   const PATTERNS = { compliance_readiness: /fedramp|impact level|\bil[2-6]\b|authorization|ato\b|hosting|cloud/i };
   const linked = l => l.requirement_ids && l.requirement_ids.length ? reqCites(l.requirement_ids)
     : PATTERNS[l.dimension] ? r.requirements.requirements.filter(x => PATTERNS[l.dimension].test(x.text)).slice(0, 2).map(x => citeBtn(x.citations[0])).join("") : "";
-  const line = (label, l) => `<b>${label}</b>: ${esc(human(l.dimension))} ${l.score}/${l.max_score} <span class="vs">· ${esc(l.reasoning)}</span>${linked(l)}`;
+  const line = (label, l) => `<b>${label}</b>: ${esc(human(l.dimension))} ${l.score}/${l.max_score} <span class="vs" title="${esc(l.reasoning)}">· ${esc(short(l.reasoning))}</span>${linked(l)}`;
   const tech = d.lines.find(l => l.dimension === "technical_match");
   const gap = [...d.lines].sort((a, b) => a.score / a.max_score - b.score / b.max_score)[0];
   const items = [];
@@ -404,7 +424,9 @@ function showBrief({ result: r, error }, o) {
     <h3>Gaps</h3>${claims(n.fit)}
     <h3>Competition</h3>
     ${inc ? `<table><tr><th>Incumbent</th><th>Awards</th><th>Total (computed)</th><th>Relevance</th></tr>${inc}</table>
-      <div class="why" style="font-size:12px;margin-top:6px">Comparable awards: ${money(r.intel.comparable_low_usd)} to ${money(r.intel.comparable_high_usd)}, median ${money(r.intel.comparable_median_usd)} across ${r.intel.awards_seen} records · confidence ${esc(r.intel.confidence)}</div>` : '<span class="empty">No related awards found.</span>'}
+      <div class="why" style="font-size:12px;margin-top:6px">${r.intel.awards_seen === 1 ? `1 comparable award: ${money(r.intel.comparable_median_usd)}`
+        : r.intel.awards_seen ? `Comparable awards: ${money(r.intel.comparable_low_usd)} to ${money(r.intel.comparable_high_usd)}, median ${money(r.intel.comparable_median_usd)} across ${r.intel.awards_seen} records`
+        : "No comparable awards identified"} · confidence ${esc(r.intel.confidence)}</div>` : '<span class="empty">No related awards found.</span>'}
 
     <div class="cols">
       <div><h3>Next steps</h3><ul class="claims">${n.next_steps.map(s => `<li>${esc(s)}</li>`).join("")}</ul></div>

@@ -9,7 +9,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 
-from triage import orchestrator
+from triage import orchestrator, rules
 from triage.config import settings
 from triage.llm import LLM
 from triage.trace import Trace
@@ -36,8 +36,12 @@ async def opportunities(keywords: str | None = None):
     rows = [json.loads(c.text) for c in result.content if getattr(c, "text", None)]
     rows = [r for r in rows if isinstance(r, dict) and r.get("noticeId")]
     triaged = {p.name.rsplit("-", 2)[0] for p in settings.runs_dir.glob("*.json")} if settings.runs_dir.exists() else set()
+    # same code screen the scan uses (set-aside, NAICS, days left); the UI hides failures by default
+    screen = {d.notice_id: d for d in rules.screen(rows, rules.load_profile()).decisions}
     for r in rows:
         r["triaged"] = r["noticeId"] in triaged
+        d = screen.get(r["noticeId"])
+        r["screen"] = {"pass": d.priority == "deep_triage", "reason": d.reason} if d else {"pass": True, "reason": ""}
     # already triaged first, then demo fixtures, then notices with documents, then soonest deadline
     rows.sort(key=lambda r: (not r["triaged"], not r.get("fixture"), not r.get("attachments"),
                              r.get("daysUntilDeadline") if r.get("daysUntilDeadline") is not None else 10**6))
