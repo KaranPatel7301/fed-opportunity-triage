@@ -186,7 +186,9 @@ async function loadOpps(keywords) {
   try { list = await getJSON("/api/opportunities" + (keywords ? "?keywords=" + encodeURIComponent(keywords) : "")); }
   catch (err) { $("opps").innerHTML = `<div class="note bad">Could not load opportunities: ${esc(err.message)}</div>`; return; }
   list = list.filter(o => o && o.noticeId);
-  list.forEach(o => OPPS[o.noticeId] = o);
+  // merge, don't replace: a fixture flag seen once (saved list or search) is never lost
+  list.forEach(o => { const prev = OPPS[o.noticeId] || {}; OPPS[o.noticeId] = { ...prev, ...o, fixture: !!(prev.fixture || o.fixture) }; });
+  list = list.map(o => OPPS[o.noticeId]);
   $("opps").className = "";
   $("opps").innerHTML = list.length ? list.map(o => `
     <div class="opp" data-id="${esc(o.noticeId)}" tabindex="0">
@@ -201,7 +203,10 @@ async function loadOpps(keywords) {
   });
 }
 
-/* ---------- notice header: shown the moment a notice is picked ---------- */
+/* ---------- notice header: shown the moment a notice is picked ----------
+   Display rule for the source link, in one place: a demo fixture shows its label and never a
+   link; a real notice shows the SAM.gov link it was supplied with; no URL, no link. */
+const publicLink = o => (!o.fixture && /^https:\/\/([a-z0-9-]+\.)*sam\.gov\//i.test(o.uiLink || "")) ? o.uiLink : null;
 function noticeHeader(o, f) {
   const title = (f && f.title) || o.title;
   const due = (f && f.response_deadline) || (o.responseDeadLine || "").slice(0, 10);
@@ -212,7 +217,8 @@ function noticeHeader(o, f) {
     (o.setAside || (f && f.set_aside_category)) && `Set-aside: ${esc(o.setAside || human(f.set_aside_category))}`,
     due && `Due ${esc(due)}${days}`,
     `<code title="Full notice ID">${esc(o.noticeId || f.notice_id)}</code>`,
-    o.uiLink && `<a href="${esc(o.uiLink)}" target="_blank" rel="noopener">SAM.gov</a>`,
+    o.fixture ? '<span class="tag-d">Demo fixture</span>'
+              : publicLink(o) && `<a href="${esc(publicLink(o))}" target="_blank" rel="noopener">SAM.gov</a>`,
   ].filter(Boolean);
   return `<div class="notice"><h2>${esc(title)}</h2><div class="meta">${parts.map(p => `<span>${p}</span>`).join("")}</div></div>`;
 }
@@ -349,7 +355,8 @@ function showBrief({ result: r, error }, o) {
   if (error) { $("brief").innerHTML = noticeHeader(o) + `<div class="note bad">${esc(error)}</div>`; return; }
   const d = r.decision, n = r.narrative, f = r.facts;
   active.sources = r.sources || {};
-  const opp = { ...o, uiLink: o.uiLink || r.opportunity.uiLink };
+  // a fixture flag from either source wins over any URL, including one from an older result
+  const opp = { ...o, fixture: !!(o.fixture || r.opportunity.fixture), uiLink: o.uiLink || r.opportunity.uiLink };
   const sum = summarize(r);
   let k = 0;
   const cite = c => {

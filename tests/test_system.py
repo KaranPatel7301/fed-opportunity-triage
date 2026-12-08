@@ -305,3 +305,83 @@ def test_no_set_aside_spellings_mean_full_and_open():
     g = rules.gates(rules.normalize({"noticeId": "X", "setAsideCode": "NONE", "setAside": "No Set aside used"}),
                     RequirementsExtraction.model_validate(fake_llm.REQUIREMENTS), rules.load_profile())
     assert g[0].status == "pass"
+
+
+# ---------- fixture vs real: source identification and public links ----------
+import pytest  # noqa: E402
+
+REAL_URL = "https://sam.gov/opp/REALWITHURL00000000000000000001/view"
+
+
+@pytest.fixture
+def cached_records():
+    """Cached real records (one with a SAM.gov URL, one without) plus an old cached copy of a
+    fixture that still carries the fake URL bundled fixtures used to have."""
+    from triage.config import settings
+
+    folder = settings.cache_dir / "sam" / "opportunities"
+    folder.mkdir(parents=True, exist_ok=True)
+    base = json.loads((settings.fixtures_dir / "opportunities" / "DEMO-0001.json").read_text())
+    records = {
+        "REALWITHURL00000000000000000001": base | {"noticeId": "REALWITHURL00000000000000000001",
+                                                   "title": "Zeta Records Modernization", "uiLink": REAL_URL},
+        "REALNOURL0000000000000000000001": {k: v for k, v in base.items() if k != "uiLink"}
+        | {"noticeId": "REALNOURL0000000000000000000001", "title": "Zeta Linkless Notice"},
+        "DEMO-0001": base | {"uiLink": "https://sam.gov/opp/DEMO-0001/view"},  # old cached fixture payload
+    }
+    paths = []
+    for nid, rec in records.items():
+        p = folder / f"{nid}.json"
+        p.write_text(json.dumps(rec))
+        paths.append(p)
+    yield records
+    for p in paths:
+        p.unlink()
+
+
+def _by_id(rows):
+    return {r["noticeId"]: r for r in rows}
+
+
+def test_saved_list_flags_fixtures_and_keeps_real_links(cached_records):
+    from triage.data.sam import SamClient
+
+    rows = _by_id(SamClient().saved())
+    assert rows["DEMO-0001"]["fixture"] is True and rows["DEMO-0001"]["uiLink"] is None  # old fake URL dropped
+    assert rows["DEMO-0002"]["fixture"] is True and rows["DEMO-0002"]["uiLink"] is None
+    assert rows["REALWITHURL00000000000000000001"]["uiLink"] == REAL_URL
+    assert rows["REALWITHURL00000000000000000001"]["fixture"] is False
+    assert rows["REALNOURL0000000000000000000001"]["uiLink"] is None
+    assert rows["REALNOURL0000000000000000000001"]["fixture"] is False
+
+
+def test_offline_keyword_search_flags_fixtures(cached_records):
+    from triage.data.sam import SamClient
+
+    sam = SamClient()
+    fixture_hit = _by_id(sam.search(keywords="Classified Network Infrastructure Upgrade and Facility Cabling"))
+    assert fixture_hit["DEMO-0002"]["fixture"] is True and fixture_hit["DEMO-0002"]["uiLink"] is None
+    real_hit = _by_id(sam.search(keywords="Zeta"))
+    assert real_hit["REALWITHURL00000000000000000001"]["uiLink"] == REAL_URL
+    assert real_hit["REALNOURL0000000000000000000001"]["uiLink"] is None
+    assert not any(r["fixture"] for r in real_hit.values())
+
+
+async def test_mcp_detail_flags_fixtures_and_keeps_real_links(cached_records):
+    async with Client(server) as c:
+        async def detail(nid):
+            return json.loads((await c.call_tool("get_opportunity", {"notice_id": nid})).content[0].text)
+
+        demo = await detail("DEMO-0001")
+        assert demo["fixture"] is True and demo["uiLink"] is None
+        real = await detail("REALWITHURL00000000000000000001")
+        assert real["fixture"] is False and real["uiLink"] == REAL_URL
+        bare = await detail("REALNOURL0000000000000000000001")
+        assert bare["fixture"] is False and bare["uiLink"] is None
+
+
+def test_bundled_fixtures_carry_no_public_url():
+    from triage.config import settings
+
+    for p in (settings.fixtures_dir / "opportunities").glob("*.json"):
+        assert "uiLink" not in json.loads(p.read_text()), p.name

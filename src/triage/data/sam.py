@@ -26,8 +26,12 @@ def _mmddyyyy(d: date) -> str:
     return d.strftime("%m/%d/%Y")
 
 
-def summarize(opp: dict[str, Any]) -> dict[str, Any]:
-    """The handful of fields an agent needs to decide whether to dig in."""
+def summarize(opp: dict[str, Any], is_fixture: bool = False) -> dict[str, Any]:
+    """The handful of fields an agent needs to decide whether to dig in.
+
+    Fixtures are synthetic, so they never carry a public link, even if an older payload
+    (bundled or cached) still has one. Real records keep the uiLink SAM.gov supplied.
+    """
     return {
         "noticeId": opp.get("noticeId"),
         "title": opp.get("title"),
@@ -40,7 +44,8 @@ def summarize(opp: dict[str, Any]) -> dict[str, Any]:
         "setAside": opp.get("typeOfSetAsideDescription") or opp.get("typeOfSetAside"),
         "setAsideCode": opp.get("typeOfSetAside"),
         "attachments": len(opp.get("resourceLinks") or []),
-        "uiLink": opp.get("uiLink"),
+        "uiLink": None if is_fixture else opp.get("uiLink"),
+        "fixture": is_fixture,
     }
 
 
@@ -66,6 +71,10 @@ class SamClient:
         return resp
 
     # ---------- opportunities ----------
+    def fixture_ids(self) -> set[str]:
+        """Notice IDs of the bundled synthetic opportunities. Call once per collection operation."""
+        return {p.stem for p in (self.fixtures / "opportunities").glob("*.json")}
+
     def _fixture_opps(self) -> list[dict[str, Any]]:
         folder = self.fixtures / "opportunities"
         cached = settings.cache_dir / "sam" / "opportunities"
@@ -114,17 +123,19 @@ class SamClient:
                     self._remember(opp)
             except QuotaError:
                 hit = self._local_search(keywords, naics, set_aside)
-        return [summarize(o) for o in hit[:limit]]
+        ids = self.fixture_ids()  # local fallback mixes bundled fixtures with cached real records
+        return [summarize(o, o.get("noticeId") in ids) for o in hit[:limit]]
 
     def saved(self) -> list[dict[str, Any]]:
         """Opportunities already on disk (demo fixtures + anything fetched before). No API call.
         Expired notices are dropped, except fixtures, which are demo data."""
-        fixture_ids = {p.stem for p in (self.fixtures / "opportunities").glob("*.json")}
+        ids = self.fixture_ids()
         out = []
         for opp in self._fixture_opps():
             days = deadline_days(opp)
-            if opp["noticeId"] in fixture_ids or days is None or days >= 0:
-                out.append(summarize(opp) | {"daysUntilDeadline": days, "fixture": opp["noticeId"] in fixture_ids})
+            is_fixture = opp["noticeId"] in ids
+            if is_fixture or days is None or days >= 0:
+                out.append(summarize(opp, is_fixture) | {"daysUntilDeadline": days})
         return out
 
     def _local_search(self, keywords, naics, set_aside) -> list[dict[str, Any]]:
