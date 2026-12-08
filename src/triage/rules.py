@@ -85,18 +85,38 @@ def load_profile() -> dict[str, Any]:
 # ---------------------------------------------------------------- normalize
 
 
+_SMALL = {"of", "the", "and", "for", "on", "in"}
+
+
+def _title(s: str) -> str:
+    s = re.sub(r"\s*\([^)]*\)", "", s)  # drop "(NGA)"-style acronyms
+    words = s.lower().split()
+    cap = lambda w: "-".join(p.capitalize() for p in w.split("-"))  # noqa: E731
+    return " ".join(w if (i and w in _SMALL) else cap(w) for i, w in enumerate(words))
+
+
+def _agency_name(segment: str) -> str:
+    seg = segment.strip()
+    m = re.match(r"^(.*),\s*DEPARTMENT OF$", seg, re.I)
+    if m:
+        return f"Department of {_title(m.group(1))}"
+    m = re.match(r"^DEPT\.? OF (.*)$", seg, re.I)
+    if m:
+        return _title(f"Department of {m.group(1)}")
+    return _title(seg)
+
+
 def toptier_agency(path: str | None) -> str | None:
     """'VETERANS AFFAIRS, DEPARTMENT OF.VETERANS...' -> 'Department of Veterans Affairs'."""
-    if not path:
+    return _agency_name(path.split(".")[0]) if path else None
+
+
+def subtier_agency(path: str | None) -> str | None:
+    """'DEPT OF DEFENSE.DEPT OF THE NAVY.NAVSEA' -> 'Department of the Navy'. None if same as toptier."""
+    if not path or "." not in path:
         return None
-    first = path.split(".")[0].strip()
-    m = re.match(r"^(.*),\s*DEPARTMENT OF$", first, re.I)
-    if m:
-        return f"Department of {m.group(1).title()}"
-    m = re.match(r"^DEPT OF (.*)$", first, re.I)
-    if m:
-        return f"Department of {m.group(1).title()}"
-    return first.title()
+    sub = _agency_name(path.split(".")[1])
+    return None if sub == toptier_agency(path) else sub
 
 
 def _date(raw: Any) -> str | None:
@@ -118,6 +138,7 @@ def normalize(opp: dict[str, Any], today: date | None = None) -> Facts:
         title=opp.get("title", ""),
         agency_path=opp.get("agency"),
         agency_toptier=toptier_agency(opp.get("agency")),
+        agency_subtier=subtier_agency(opp.get("agency")),
         set_aside_code=code,
         set_aside_category=SET_ASIDE_CATEGORY.get(code) if code else None,
         naics=opp.get("naicsCode"),
@@ -202,13 +223,20 @@ def verify_intel(intel: CompetitiveIntel, rows: dict[str, dict[str, Any]]) -> tu
             name = next(iter(recipients))  # the award record's recipient name is authoritative
         incumbents.append(VerifiedIncumbent(name=name, awards=awards, total_usd=sum(a.amount_usd for a in awards),
                                             relevance=inc.relevance))
-    amounts = sorted(float(r.get(_AMOUNT) or 0) for r in rows.values() if r.get(_AMOUNT))
+    # value estimate: only awards the agent called the same kind of work (plus incumbents' awards),
+    # verified against the rows; never the whole baseline, which can span an entire department
+    comparable = list(dict.fromkeys(intel.comparable_award_ids + [a.award_id for i in incumbents for a in i.awards]))
+    for aid in intel.comparable_award_ids:
+        if aid not in rows:
+            breaks.append(Break(stage="enrich", field="comparable_award_id", system_of_record=None, found=aid,
+                                resolution="removed", note="Comparable award id never returned by USAspending."))
+    amounts = sorted(float(rows[a].get(_AMOUNT) or 0) for a in comparable if a in rows and rows[a].get(_AMOUNT))
     return VerifiedIntel(
         incumbents=incumbents,
         comparable_low_usd=amounts[0] if amounts else None,
         comparable_median_usd=statistics.median(amounts) if amounts else None,
         comparable_high_usd=amounts[-1] if amounts else None,
-        awards_seen=len(rows),
+        awards_seen=len(amounts),
         confidence=intel.confidence,
         notes=intel.notes,
     ), breaks
@@ -290,7 +318,7 @@ def scale_score(intel: VerifiedIntel, profile: dict[str, Any]) -> ScoreLine:
     cap = float(profile.get("max_comfortable_contract_value_usd", 0))
     est = intel.comparable_median_usd
     if est is None:
-        score, why = 5, "No comparable awards found; value unknown."
+        score, why = 5, "No comparable awards identified; value unknown, scored at the midpoint."
     elif est <= cap:
         score, why = 10, f"Median comparable award ${est:,.0f} is within the ${cap:,.0f} comfort limit."
     elif est <= cap * 1.5:
@@ -362,7 +390,7 @@ def fallback_intel(rows: dict[str, dict[str, Any]]) -> CompetitiveIntel:
     return CompetitiveIntel(
         likely_incumbents=[{"name": n, "award_ids": by_recipient[n], "relevance": "Largest recipient in the "
                             "same agency and NAICS (fallback, not reviewed by the intel agent)"} for n in top],
-        searches_run=["baseline: agency + NAICS"], confidence="low",
+        comparable_award_ids=[], searches_run=["baseline: agency + NAICS"], confidence="low",
         notes="Intel agent unavailable; incumbents ranked by award value only.",
     )
 
@@ -382,11 +410,13 @@ def build_narrative(
     if failed:
         reason = "fails " + ", ".join(g.gate for g in failed)
     elif d.missing:
-        reason = "judgment scores unavailable, so no recommendation is made"
+        reason = "not enough to judge, so no recommendation is made"
     else:
-        ratio = sorted(d.lines, key=lambda l: l.score / l.max_score)
-        reason = (f"strongest: {ratio[-1].dimension.replace('_', ' ')} {ratio[-1].score}/{ratio[-1].max_score}; "
-                  f"weakest: {ratio[0].dimension.replace('_', ' ')} {ratio[0].score}/{ratio[0].max_score}")
+        low = sorted(d.lines, key=lambda l: l.score / l.max_score)[:2]
+        band = ("clears the 70-point bid line" if d.total >= 70 else "between 50 and 70" if d.total >= 50
+                else "below the 50-point line")
+        reason = f"{band}; lowest: " + ", ".join(
+            f"{l.dimension.replace('_', ' ')} {l.score}/{l.max_score}" for l in low)
     headline = f"{label} ({d.total}/100): {reason}." + (" Borderline score." if d.borderline else "")
 
     order = {"eligibility": 0, "security": 1, "technical": 2, "personnel": 3, "schedule": 4, "evaluation": 5}

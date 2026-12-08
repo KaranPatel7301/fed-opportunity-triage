@@ -143,10 +143,16 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
 
     # 3 extract (model), with the code half of enrich running alongside ----
     trace.stage("extract", "start")
-    baseline_args = {k: v for k, v in {"agency": facts.agency_toptier, "naics": facts.naics}.items() if v}
+    baseline_args = {k: v for k, v in {"agency": facts.agency_toptier, "subagency": facts.agency_subtier,
+                                       "naics": facts.naics}.items() if v}
 
     async def baseline() -> str:
-        return await tools.call("orchestrator", "search_awards", baseline_args | {"limit": 15})
+        text = await tools.call("orchestrator", "search_awards", baseline_args | {"limit": 15})
+        if "subagency" in baseline_args and not rules.parse_award_rows([("search_awards", {}, text)]):
+            # buying office name didn't match USAspending's; fall back to the department
+            broad = {k: v for k, v in baseline_args.items() if k != "subagency"}
+            text = await tools.call("orchestrator", "search_awards", broad | {"limit": 15})
+        return text
 
     req, baseline_text = await asyncio.gather(
         _guarded(trace, "extract", extractor.extract(llm, meta, documents), rules.empty_extraction, breaks, degraded),
@@ -183,7 +189,11 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
                   if "extract" in degraded else rules.compliance_score(req, profile))
     code_lines = [compliance, rules.scale_score(verified, profile)]
     ms = None
-    if "extract" not in degraded:  # no requirements means nothing to judge
+    if "extract" not in degraded and not req.requirements:
+        breaks.append(Break(stage="score", field="requirements", system_of_record=None, found="0 requirements",
+                            resolution="needs_review", note="Documents too thin to judge (often no attachments "
+                            "posted yet); judgment scores skipped instead of guessed."))
+    elif "extract" not in degraded:  # no requirements means nothing to judge
         ms = await _guarded(trace, "score", judge.judge(llm, req, verified, gate_results, code_lines),
                             lambda: None, breaks, degraded)
     model_lines, clamp_breaks = rules.clamp_model_scores(ms) if ms else ([], [])

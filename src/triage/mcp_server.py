@@ -105,17 +105,21 @@ def read_document(notice_id: str, doc_id: str, start: int = 1, max_paragraphs: i
 
 @server.tool()
 def search_awards(
-    keywords: list[str] | None = None,
+    keywords: list[str] | str | None = None,
     agency: str | None = None,
+    subagency: str | None = None,
     naics: str | None = None,
     years_back: int = 5,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
     """Search past federal contract awards on USAspending, largest first. agency is the
-    top-tier awarding agency name (e.g. 'Department of Veterans Affairs'). Use this to find
-    likely incumbents and typical contract values for similar work."""
+    top-tier awarding agency (e.g. 'Department of Defense'); subagency narrows to the buying
+    office (e.g. 'Department of the Navy'). keywords is a list of short phrases. Use this to
+    find likely incumbents and typical contract values for similar work."""
+    if isinstance(keywords, str):  # models sometimes send one string; accept it instead of rejecting
+        keywords = [keywords]
     try:
-        return spending.search_awards(keywords, agency, naics, years_back, min(limit, 25))
+        return spending.search_awards(keywords, agency, naics, years_back, min(limit, 25), subagency)
     except QuotaError as exc:
         return [_err(exc)]
 

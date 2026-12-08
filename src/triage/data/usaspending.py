@@ -42,14 +42,16 @@ class UsaSpendingClient:
         naics: str | None = None,
         years_back: int = 5,
         limit: int = 10,
+        subagency: str | None = None,
     ) -> list[dict[str, Any]]:
-        args = {"keywords": keywords, "agency": agency, "naics": naics, "years_back": years_back, "limit": limit}
+        args = {"keywords": keywords, "agency": agency, "subagency": subagency, "naics": naics,
+                "years_back": years_back, "limit": limit}
         key = cache_key("awards", args)
         hit = self.cache.get(key)
         if hit is not None:
             return hit
         if not settings.live:
-            return self._local(keywords, agency, naics, limit)
+            return self._local(keywords, agency, naics, limit, subagency)
 
         today = date.today()
         filters: dict[str, Any] = {
@@ -58,7 +60,9 @@ class UsaSpendingClient:
         }
         if keywords:
             filters["keywords"] = keywords
-        if agency:
+        if subagency:
+            filters["agencies"] = [{"type": "awarding", "tier": "subtier", "name": subagency}]
+        elif agency:
             filters["agencies"] = [{"type": "awarding", "tier": "toptier", "name": agency}]
         if naics:
             filters["naics_codes"] = {"require": [naics]}
@@ -72,13 +76,15 @@ class UsaSpendingClient:
         self.cache.put(key, rows)
         return rows
 
-    def _local(self, keywords, agency, naics, limit) -> list[dict[str, Any]]:
+    def _local(self, keywords, agency, naics, limit, subagency=None) -> list[dict[str, Any]]:
         path = settings.fixtures_dir / "usaspending" / "awards.json"
         rows = json.loads(path.read_text()) if path.exists() else []
         words = [w.lower() for k in (keywords or []) for w in re.findall(r"\w+", k)]
 
         def keep(r: dict[str, Any]) -> bool:
             if agency and agency.lower() not in str(r.get("Awarding Agency", "")).lower():
+                return False
+            if subagency and subagency.lower() not in str(r.get("Awarding Sub Agency", "")).lower():
                 return False
             if naics and str(r.get("NAICS", "")) != naics:
                 return False

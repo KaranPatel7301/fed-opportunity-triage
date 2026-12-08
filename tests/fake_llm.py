@@ -62,6 +62,7 @@ INTEL = {
         {"name": "Northwind", "award_ids": ["DEMO-36C10X21F0091", "MADE-UP-999"],
          "relevance": "Runs the current benefits analytics warehouse"},
     ],
+    "comparable_award_ids": ["DEMO-36C10X22F0177", "DEMO-36C10X24F0310"],
     "searches_run": ["VA + 541512 + reconciliation"],
     "confidence": "moderate",
     "notes": "Northwind holds the warehouse O&M and prior reconciliation work.",

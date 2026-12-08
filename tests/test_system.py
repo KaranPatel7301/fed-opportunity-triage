@@ -62,12 +62,26 @@ def test_award_numbers_recomputed_and_unknown_ids_dropped():
     rows = {"A1": {"Award ID": "A1", "Recipient Name": "Acme Federal", "Award Amount": 100},
             "A2": {"Award ID": "A2", "Recipient Name": "Other", "Award Amount": 300}}
     intel = CompetitiveIntel.model_validate({"likely_incumbents": [
-        {"name": "acme", "award_ids": ["A1", "FAKE"], "relevance": "x"}], "searches_run": [],
-        "confidence": "low", "notes": ""})
+        {"name": "acme", "award_ids": ["A1", "FAKE"], "relevance": "x"}], "comparable_award_ids": ["A2", "NOPE"],
+        "searches_run": [], "confidence": "low", "notes": ""})
     v, breaks = rules.verify_intel(intel, rows)
     assert v.incumbents[0].name == "Acme Federal" and v.incumbents[0].total_usd == 100
     assert (v.comparable_low_usd, v.comparable_median_usd, v.comparable_high_usd) == (100, 200, 300)
-    assert [b.found for b in breaks] == ["FAKE"]
+    assert sorted(b.found for b in breaks) == ["FAKE", "NOPE"]
+
+
+def test_buying_office_used_for_baseline():
+    path = "DEPT OF DEFENSE.DEPT OF THE NAVY.NAVAL SEA SYSTEMS COMMAND"
+    assert rules.toptier_agency(path) == "Department of Defense"
+    assert rules.subtier_agency(path) == "Department of the Navy"
+    assert rules.subtier_agency("VETERANS AFFAIRS, DEPARTMENT OF.VETERANS AFFAIRS, DEPARTMENT OF.TAC") is None
+
+
+async def test_search_awards_accepts_a_single_keyword_string():
+    async with Client(server) as c:
+        res = await c.call_tool("search_awards", {"agency": "Department of Veterans Affairs",
+                                                  "keywords": "reconciliation"})
+        assert not res.is_error and "DEMO-36C10X22F0177" in res.content[0].text
 
 
 def test_structured_output_schemas_are_strict():
@@ -250,3 +264,21 @@ def test_failed_description_is_skipped_not_fatal(monkeypatch, tmp_path):
     client._remember(opp)
     docs, problems = client.get_documents("N1")
     assert docs == [] and problems and problems[0].startswith("description: HTTPStatusError")
+
+
+async def test_zero_requirements_means_needs_review_not_a_guess():
+    import fake_llm as fl
+
+    class Thin(fl.FakeMessages):
+        async def create(self, **kw):
+            if "output_config" in kw and "requirements" in kw["output_config"]["format"]["schema"]["properties"]:
+                return fl._json(fl.REQUIREMENTS | {"requirements": []})
+            return await super().create(**kw)
+
+    fake = FakeAnthropic()
+    fake.messages = Thin()
+    trace = Trace("thin")
+    async with orchestrator.connect(in_process=True) as client:
+        r = await orchestrator.triage_one("DEMO-0001", client, trace, LLM(trace, fake, cache=False))
+    assert r.model_scores is None and r.decision.recommendation == "needs_review"
+    assert any(b.field == "requirements" for b in r.breaks)

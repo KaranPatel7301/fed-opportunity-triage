@@ -60,6 +60,9 @@ class Incumbent(BaseModel):
 
 class CompetitiveIntel(BaseModel):
     likely_incumbents: list[Incumbent]
+    comparable_award_ids: list[str] = Field(
+        default_factory=list,
+        description="Award IDs that are the same kind of work as this opportunity (used to estimate its value)")
     searches_run: list[str] = Field(description="Short description of each search you ran")
     confidence: Literal["high", "moderate", "low"]
     notes: str
@@ -121,6 +124,7 @@ class Facts(BaseModel):
     title: str
     agency_path: str | None
     agency_toptier: str | None
+    agency_subtier: str | None  # the buying office, e.g. Department of the Navy
     set_aside_code: str | None
     set_aside_category: str | None  # small_business, 8a, sdvosb, ... or None for full and open
     naics: str | None

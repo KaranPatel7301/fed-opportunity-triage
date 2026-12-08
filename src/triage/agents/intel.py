@@ -23,7 +23,10 @@ How to work:
 - If the baseline already answers the question, submit without searching.
 - Otherwise use search_awards with scope keywords. At most 3 extra searches.
 - Only name incumbents that appear in award rows, and list their exact Award IDs.
-  Do not compute totals or ranges; code does the arithmetic from the rows.
+- In comparable_award_ids, list the Award IDs that are the same kind of work as this
+  opportunity (scope and size). Code estimates the contract value from exactly those rows,
+  so leave out large unrelated awards. Do not compute totals or ranges yourself.
+- keywords is a list of short phrases, e.g. ["data platform", "reconciliation"].
 - An empty incumbent list is a valid answer.
 - Set confidence: high if award descriptions closely match the PWS, moderate if they are
   related work at the same agency, low if the overlap is mostly keywords."""

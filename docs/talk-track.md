@@ -82,6 +82,8 @@ the strong model where judgment quality matters. The brief itself is written by 
 |---|---|
 | Model invents or misquotes a line from the PWS | Citation check in code (stage 4 and 8). Dropped and logged. |
 | Model invents an award id or incumbent | Award id must appear in rows USAspending actually returned. Dropped and logged. |
+| Contract value estimated from unrelated awards | The agent names which awards are comparable; code verifies them and computes the range from only those rows. The baseline search uses the buying office (e.g. Navy), not the whole department. |
+| Too little in the documents to judge | Zero extracted requirements means the judgment step is skipped and the result is `needs_review`. |
 | Model gets the dollar math wrong | It never does the math. Totals, ranges and median are computed from raw rows. |
 | Model misreads the set-aside or NAICS | Gates read SAM.gov metadata, not model output. A disagreement becomes a `needs_review` break. |
 | Model says "bid" on something we're not eligible for | Eligibility, NAICS, clearance and timeline gates are code. Any failure caps the score at 20 and forces no-bid. |
