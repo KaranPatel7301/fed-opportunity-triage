@@ -154,7 +154,8 @@
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const byPill = by => by === "code" ? '<span class="pill code">code</span>' : by === "model" ? '<span class="pill model">model</span>' : '<span class="pill both">code + model</span>';
+const byPill = by => by === "code" ? '<span class="pill code">code</span>' : by === "model" ? '<span class="pill model">model</span>'
+  : by === "model_labels" ? '<span class="pill both" title="Claude labeled; code computed the points">labels → code</span>' : '<span class="pill both">code + model</span>';
 const money = v => v == null ? "n/a" : "$" + Math.round(v).toLocaleString();
 const shortId = id => id.length > 14 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id;
 const human = s => String(s ?? "").replace(/_/g, " ");
@@ -407,6 +408,7 @@ function showBrief({ result: r, error }, o) {
   const g = r.narrative_grounding, a = r.audit;
   const notes = [
     a.cache_hits.length ? `<div class="note replay">Replayed saved Claude outputs for identical inputs. No API calls. Tick “Fresh run” to call Claude live.</div>` : "",
+    (r.schema_version || 1) < 2 ? `<div class="note">Legacy result (schema ${r.schema_version || 1}): judgment scores were picked by the model and clearance, hosting and price evidence was not stored.</div>` : "",
     r.degraded.length ? `<div class="note bad">Fallback used for: ${esc(r.degraded.join(", "))}. Those parts come from deterministic code; see the breaks below.</div>` : "",
   ].join("");
 
@@ -443,7 +445,7 @@ function showBrief({ result: r, error }, o) {
     </div>
 
     <div class="audit">Grounding ${g.passed}/${g.checked} claims verified · ${g.removed_claims.length} removed · brief written by code ·
-      ${a.decided_by_code} decisions by code, ${a.decided_by_model} by model · input ${esc(a.input_hash)} · prompts ${esc(a.prompt_version)} · ${r.elapsed_s}s</div>`;
+      ${a.decided_by_code} decisions by code, ${a.decided_by_model} ${(r.schema_version || 1) < 2 ? "by model" : "labels by model"} · input ${esc(a.input_hash)} · prompts ${esc(a.prompt_version)} · ${r.elapsed_s}s</div>`;
 
   document.querySelectorAll("sup.c").forEach(el => {
     el.onmousemove = ev => { const t = $("tip"); t.textContent = el.dataset.tip; t.style.display = "block"; t.style.left = Math.min(ev.clientX + 12, innerWidth - 460) + "px"; t.style.top = ev.clientY + 14 + "px"; };

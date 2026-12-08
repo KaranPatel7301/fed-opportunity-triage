@@ -24,6 +24,7 @@ import re
 import sys
 from contextlib import asynccontextmanager
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any, AsyncIterator
 
 from mcp import Client
@@ -39,6 +40,7 @@ from triage.schemas import (
     Break,
     Decision,
     Facts,
+    FitAssessment,
     ModelScores,
     Narrative,
     RequirementsExtraction,
@@ -103,14 +105,19 @@ async def connect(in_process: bool = False) -> AsyncIterator[Client]:
         yield client
 
 
+SCHEMA_VERSION = 2  # 1: model picked scores, no field evidence; 2: labels -> code points, evidence bound
+
+
 class RunResult(BaseModel):
+    schema_version: int = 1  # absent in files saved before versioning, so they load as legacy
     run_id: str
     facts: Facts
     opportunity: dict[str, Any]
     requirements: RequirementsExtraction
     requirements_grounding: grounding.GroundingReport
     intel: VerifiedIntel
-    model_scores: ModelScores | None
+    fit: FitAssessment | None = None  # model labels behind technical and past performance points
+    model_scores: ModelScores | None = None  # legacy (schema 1) only
     decision: Decision
     narrative: Narrative
     narrative_grounding: grounding.GroundingReport
@@ -126,6 +133,17 @@ class RunResult(BaseModel):
     @property
     def notice_id(self) -> str:
         return self.facts.notice_id
+
+    @property
+    def legacy(self) -> bool:
+        return self.schema_version < SCHEMA_VERSION
+
+
+def load_run(path: str | Path) -> RunResult:
+    """Read a saved result, including ones saved by older versions. Legacy results load with their
+    original scores; fields they never had (field evidence, price sample, labels) stay empty, and
+    render_markdown and the UI mark them as legacy rather than pretending the evidence exists."""
+    return RunResult.model_validate_json(Path(path).read_text())
 
 
 async def _guarded(trace: Trace, stage: str, coro: Any, fallback: Any, breaks: list[Break], degraded: list[str]):
@@ -230,24 +248,28 @@ async def triage_one(
     compliance = (rules.not_scored("compliance_readiness", "Not scored: the documents could not be read.")
                   if "extract" in degraded else rules.compliance_score(req, profile))
     code_lines = [compliance, rules.scale_score(verified, profile)]
-    ms = None
-    if "extract" not in degraded and not req.requirements:
+    fit = None
+    if "extract" not in degraded and not rules.scored_requirements(req):
         breaks.append(Break(stage="score", field="requirements", system_of_record=None, found="0 requirements",
-                            resolution="needs_review", note="Documents too thin to judge (often no attachments "
-                            "posted yet); judgment scores skipped instead of guessed."))
-    elif "extract" not in degraded:  # no requirements means nothing to judge
-        ms = await _guarded(trace, "score", judge.judge(llm, req, verified, gate_results, code_lines),
-                            lambda: None, breaks, degraded)
-    model_lines, clamp_breaks = rules.clamp_model_scores(ms) if ms else ([], [])
-    breaks += clamp_breaks
-    decision = rules.decide(gate_results, code_lines + model_lines,
-                            ms.gaps if ms else [], ms.teaming_suggestions if ms else [])
-    trace.stage("score", "done", f"{decision.recommendation} "
-                                 + ("(not scored)" if decision.missing else f"({decision.total}/100)")
+                            resolution="needs_review", note="No verified technical requirements to measure fit "
+                            "against (often no attachments posted yet); fit left unknown instead of guessed."))
+    elif "extract" not in degraded:
+        fit = await _guarded(trace, "score", judge.judge(llm, req, verified, gate_results),
+                             lambda: None, breaks, degraded)
+    if fit is not None:
+        fit, fit_breaks = rules.check_fit(fit, req, profile)
+        breaks += fit_breaks
+    fit_lines = rules.fit_lines(fit, req, profile, verified, "enrich" not in degraded, paragraphs,
+                                as_of or date.today())
+    decision = rules.decide(gate_results, code_lines + fit_lines,
+                            fit.gaps if fit else [], fit.teaming_suggestions if fit else [])
+    span = (f"{decision.total}" if decision.total_max == decision.total
+            else f"{decision.total} to {decision.total_max}")
+    trace.stage("score", "done", f"{decision.recommendation} ({span}/100)"
                                  + (", borderline" if decision.borderline else ""))
 
     # 7 write (code) ------------------------------------------------------
-    narrative = rules.build_narrative(facts, req, verified, decision, ms)
+    narrative = rules.build_narrative(facts, req, verified, decision, fit)
     trace.stage("write", "done", f"{sum(len(getattr(narrative, s)) for s in grounding.SECTIONS)} claims, "
                                  "written by code")
 
@@ -265,6 +287,7 @@ async def triage_one(
 
     cited = {c.paragraph_id for r in req.requirements for c in r.citations}
     cited |= {c.paragraph_id for g in gate_results for c in g.citations}
+    cited |= {c.paragraph_id for l in decision.lines for c in l.citations}
     cited |= {c.paragraph_id for s in grounding.SECTIONS for cl in getattr(narrative, s) for c in cl.citations}
     sources = {pid: paragraphs[pid] for pid in sorted(cited) if pid in paragraphs}
 
@@ -273,13 +296,14 @@ async def triage_one(
         prompt_version=PROMPT_VERSION,
         models={"extract": settings.fast_model, "intel": settings.fast_model, "judge": settings.strong_model},
         cache_hits=llm.cache_hits,
-        decided_by_code=len(gate_results) + len(code_lines) + 2,  # + total and recommendation
-        decided_by_model=len(model_lines),
+        decided_by_code=len(gate_results) + len(code_lines) + len(fit_lines) + 2,  # + total and recommendation
+        decided_by_model=(len(fit.coverage) + len(fit.references) if fit else 0)
+        + sum(len(i.awards) for g in (verified.incumbents, verified.adjacent) for i in g),  # labels
     )
     trace.emit("orchestrator", "done", summary=f"{decision.recommendation} in {trace.elapsed()}s")
     return RunResult(
         run_id=trace.run_id, facts=facts, opportunity=meta, requirements=req, requirements_grounding=req_report,
-        intel=verified, model_scores=ms, decision=decision, narrative=narrative, narrative_grounding=report,
+        schema_version=SCHEMA_VERSION, intel=verified, fit=fit, decision=decision, narrative=narrative, narrative_grounding=report,
         breaks=breaks, award_ids_seen=sorted(rules.parse_award_rows(tools.history)), sources=sources, degraded=degraded, audit=audit, elapsed_s=trace.elapsed(), cost=trace.cost(),
         events=trace.events,
     )
@@ -342,7 +366,10 @@ def _refs(c) -> str:
 
 def render_markdown(r: RunResult) -> str:
     d, n, f = r.decision, r.narrative, r.facts
-    L = [
+    legacy = ([f"> Legacy result (schema {r.schema_version}): saved before evidence binding. Judgment scores "
+               "were picked by the model, incumbents were model-reported, and clearance, hosting and price "
+               "evidence was not stored.", ""] if r.legacy else [])
+    L = legacy + [
         f"# {f.title}",
         f"`{f.notice_id}` · {f.agency_toptier} · NAICS {f.naics} · due {f.response_deadline} "
         f"({f.days_until_deadline} days)",
@@ -393,7 +420,8 @@ def render_markdown(r: RunResult) -> str:
     g, a = r.narrative_grounding, r.audit
     L.append(f"---\nGrounding {g.passed}/{g.checked} · {len(g.removed_claims)} removed · "
              f"fallbacks: {', '.join(r.degraded) or 'none'} · "
-             f"{a.decided_by_code} decisions by code, {a.decided_by_model} by model · input {a.input_hash} · "
+             f"{a.decided_by_code} decisions by code, {a.decided_by_model} "
+             f"{'by model' if r.legacy else 'labels by model'} · input {a.input_hash} · "
              f"prompts {a.prompt_version} · {r.elapsed_s}s")
     return "\n".join(L)
 

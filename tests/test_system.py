@@ -187,7 +187,8 @@ async def test_pipeline_catches_every_planted_mistake():
     breaks = {(b.stage, b.field, b.resolution) for b in r.breaks}
     assert ("reconcile", "requirement R4", "removed") in breaks             # fabricated quote
     assert ("enrich", "award_id", "removed") in breaks                      # unknown award id
-    assert ("score", "competitive_position", "auto_corrected") in breaks    # score out of range
+    assert ("score", "coverage", "removed") in breaks                      # label for a removed requirement
+    assert ("score", "references", "removed") in breaks                    # reference id not in the profile
     assert [x.id for x in r.requirements.requirements] == ["R1", "R2", "R3"]
     assert r.intel.incumbents[0].name == "Northwind Federal Solutions LLC (fictional)"  # record wins
     assert r.intel.incumbents[0].total_usd == 21_500_000                    # two same-work awards, summed in code
@@ -195,12 +196,14 @@ async def test_pipeline_catches_every_planted_mistake():
     assert r.intel.adjacent[0].name.startswith("Bluepeak")                  # adjacent: shown, never priced
 
     lines = {l.dimension: (l.score, l.decided_by) for l in r.decision.lines}
+    assert lines["technical_match"] == (40, "model_labels")       # R1, R2 covered of 2
+    assert lines["past_performance"] == (17, "model_labels")      # P2 sub same work 15 + 0.25 x P1 8.75
     assert lines["compliance_readiness"] == (6, "code") and lines["scale_and_value"] == (10, "code")
-    assert lines["competitive_position"] == (10, "model")
-    assert r.decision.total == 76 and r.decision.recommendation == "bid"
+    assert lines["competitive_position"] == (5, "model_labels")   # one same-work incumbent
+    assert r.decision.total == r.decision.total_max == 78 and r.decision.recommendation == "bid"
 
     assert r.narrative_grounding.ok and not r.narrative_grounding.removed_claims  # brief built from verified data
-    assert r.narrative.headline.startswith("Bid (76/100)")
+    assert r.narrative.headline.startswith("Bid (78/100)")
     stages = [e["agent"] for e in r.events if e["kind"] == "stage" and e["status"] == "done"]
     assert stages == [s for s, _ in orchestrator.STAGES]
     assert "## Decision breakdown" in orchestrator.render_markdown(r)
@@ -249,7 +252,7 @@ async def _run_with_failures(notice: str, fail: set[str]):
 
 
 async def test_every_model_step_failing_still_produces_a_safe_brief():
-    r = await _run_with_failures("DEMO-0001", {"req", "intel", "scores", "narrative"})
+    r = await _run_with_failures("DEMO-0001", {"req", "intel", "fit", "narrative"})
     assert r.degraded == ["extract", "enrich"]           # judge is skipped when extraction failed
     assert r.decision.recommendation == "needs_review"   # never a guess
     lines = {l.dimension: l for l in r.decision.lines}
@@ -262,7 +265,7 @@ async def test_every_model_step_failing_still_produces_a_safe_brief():
 
 
 async def test_gate_failure_still_wins_when_models_are_down():
-    r = await _run_with_failures("DEMO-0002", {"req", "intel", "scores", "narrative"})
+    r = await _run_with_failures("DEMO-0002", {"req", "intel", "fit", "narrative"})
     assert r.decision.recommendation in {"no_bid", "needs_review"}
     gates = {g.gate: g.status for g in r.decision.gates}
     assert gates["eligibility"] == "fail" and gates["naics"] == "fail"  # metadata alone is enough
@@ -609,3 +612,129 @@ def test_partial_attachment_download_is_retried_and_reported(tmp_path):
     calls.clear()
     assert sam._download_attachments(["a", "b", "c"], tmp_path, max_files=4) == [] and calls == ["b"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["_manifest.json", "a.txt", "b.txt", "c.txt"]
+
+
+# ---------- fit: labels in, points out (boundary examples) ----------
+from datetime import date  # noqa: E402
+
+from triage.schemas import FitAssessment, ScoreLine  # noqa: E402
+
+
+def _req(n_tech: int) -> RequirementsExtraction:
+    reqs = [{"id": f"R{i}", "category": "technical", "text": f"t{i}",
+             "citations": [{"paragraph_id": "pws#p1", "quote": "x"}]} for i in range(1, n_tech + 1)]
+    return RequirementsExtraction.model_validate(fake_llm.REQUIREMENTS | {"requirements": reqs})
+
+
+def _fit(labels, refs=()):
+    return FitAssessment.model_validate({
+        "coverage": [{"requirement_id": r, "coverage": c, "capability_id": cap, "reason": ""} for r, c, cap in labels],
+        "references": [{"reference_id": p, "relevance": rel, "reason": ""} for p, rel in refs], "gaps": []})
+
+
+def test_technical_points_formula_and_rounding():
+    profile = rules.load_profile()
+    req = _req(3)
+    fit, _ = rules.check_fit(_fit([("R1", "covered", "C1"), ("R2", "covered", "C2"), ("R3", "partial", "C3")]),
+                             req, profile)
+    assert rules.technical_line(fit, req).score == 33              # 40 x 2.5 / 3 = 33.3
+    req16 = _req(16)
+    fit16, _ = rules.check_fit(_fit([(f"R{i}", "covered", "C1") for i in range(1, 14)]), req16, profile)
+    assert rules.technical_line(fit16, req16).score == 33          # 40 x 13 / 16 = 32.5 rounds half up
+    assert round(32.5) == 32                                       # (why half_up exists)
+
+
+def test_fit_labels_are_checked_against_requirements_and_profile():
+    profile = rules.load_profile()
+    req = _req(2)
+    fit, breaks = rules.check_fit(_fit([("R1", "covered", "C99"), ("R1", "covered", "C1"), ("R7", "covered", "C1")],
+                                       [("P1", "same_work"), ("P1", "related"), ("P9", "same_work")]), req, profile)
+    assert [(c.requirement_id, c.coverage) for c in fit.coverage] == [("R1", "not_covered"), ("R2", "not_covered")]
+    assert {(b.field, b.resolution) for b in breaks} == {("coverage", "auto_corrected"), ("coverage", "removed"),
+                                                          ("references", "removed")}
+    assert [(x.reference_id, x.relevance) for x in fit.references] == [("P1", "same_work"), ("P2", "unrelated")]
+    assert rules.technical_line(fit, req).score == 0               # an invented capability earns nothing
+
+
+def test_past_performance_weights_window_and_cap():
+    profile = {"past_performance": [
+        {"id": "P1", "role": "federal_prime", "years": "2021-2023"},
+        {"id": "P2", "role": "federal_prime", "years": "2020-2022"},
+        {"id": "P3", "role": "commercial", "years": "2024-2026"}]}
+    three = {"pws#p12": "Relevant past performance within the last three years will be evaluated."}
+    today = date(2026, 12, 8)
+    fit = _fit([], [("P1", "same_work"), ("P2", "same_work"), ("P3", "same_work")])
+    line = rules.past_performance_line(fit, profile, three, today)
+    assert line.score == 25 and line.citations[0].paragraph_id == "pws#p12"  # P1 ended 2023: inside 3 years
+    # 2027: P1 and P2 fall outside three years; P3 commercial same work = 25 x 0.35 = 8.75 -> 9
+    assert rules.past_performance_line(fit, profile, three, date(2027, 1, 2)).score == 9
+    # default window is 5 years when the documents don't name one
+    assert rules.past_performance_line(fit, profile, {}, date(2027, 1, 2)).score == 25
+    related = _fit([], [("P1", "related"), ("P3", "unrelated")])
+    assert rules.past_performance_line(related, profile, three, today).score == 13  # 25 x 1.0 x 0.5 = 12.5
+
+
+def test_competitive_points_from_award_labels():
+    from triage.schemas import VerifiedIncumbent, VerifiedIntel
+
+    def intel(n_same, n_adj):
+        inc = lambda i, l: VerifiedIncumbent(name=f"{l}{i}", awards=[], total_usd=0, relevance="", label=l)  # noqa: E731
+        return VerifiedIntel(incumbents=[inc(i, "same_work") for i in range(n_same)],
+                             adjacent=[inc(i, "adjacent") for i in range(n_adj)], comparable_low_usd=None,
+                             comparable_median_usd=None, comparable_high_usd=None, awards_seen=0,
+                             confidence="moderate", notes="")
+
+    assert [rules.competitive_line(intel(s, a), True).score for s, a in ((0, 0), (0, 2), (1, 0), (1, 3), (2, 0))] \
+        == [10, 7, 5, 5, 3]
+    assert rules.competitive_line(intel(0, 0), False).known is False  # outage: unknown, not "no competition"
+
+
+def test_band_thresholds_and_unknown_bounds():
+    from triage.schemas import GateResult
+
+    g = [GateResult(gate="eligibility", status="pass", reasoning="")]
+
+    def lines(tech, past=15, past_known=True):  # everything but technical adds up to 30 + past
+        return [ScoreLine(dimension=d, score=s, max_score=rules.MAX[d], decided_by="code", reasoning="",
+                          known=past_known or d != "past_performance")
+                for d, s in (("technical_match", tech), ("past_performance", past), ("compliance_readiness", 15),
+                             ("scale_and_value", 10), ("competitive_position", 5))]
+
+    assert rules.decide(g, lines(24)).recommendation == "bid_with_teaming"   # 69
+    assert rules.decide(g, lines(25)).recommendation == "bid"                # 70
+    assert rules.decide(g, lines(4)).recommendation == "no_bid"              # 49
+    assert rules.decide(g, lines(5)).recommendation == "bid_with_teaming"    # 50
+    d = rules.decide(g, lines(40, past=0, past_known=False))                # 70 to 95: bid either way
+    assert (d.total, d.total_max, d.recommendation) == (70, 95, "bid")
+    d = rules.decide(g, lines(30, past=0, past_known=False))                # 60 to 85: could be either band
+    assert (d.total, d.total_max, d.recommendation) == (60, 85, "needs_review")
+
+
+def test_recency_window_read_from_documents():
+    years, cite = rules.recency_window({"pws#p12": (ROOT / "fixtures/attachments/DEMO-0001/PWS.txt").read_text()
+                                        .split("\n\n")[-1]})
+    assert years == 3 and cite.quote == "last three years"
+    assert rules.recency_window({"x#p1": "Nothing about references."}) == (5, None)
+
+
+# ---------- saved results: versioned, legacy still readable ----------
+def test_legacy_result_loads_and_is_marked(tmp_path):
+    legacy = orchestrator.load_run(ROOT / "tests/data/legacy_run_0f710c6.json")  # saved by commit 0f710c6
+    assert legacy.schema_version == 1 and legacy.legacy
+    assert legacy.decision.total == 76 and legacy.model_scores is not None and legacy.fit is None
+    assert legacy.requirements.hosting_evidence is None and legacy.intel.price_sample == []
+    md = orchestrator.render_markdown(legacy)
+    assert md.startswith("> Legacy result (schema 1)") and "76/100" in md
+
+
+async def test_new_result_round_trips(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.setattr(orchestrator, "settings", replace(orchestrator.settings, runs_dir=tmp_path))
+    trace = Trace("rt")
+    async with orchestrator.connect(in_process=True) as client:
+        r = await orchestrator.triage_one("DEMO-0001", client, trace, fake_llm_for(trace), as_of=date(2026, 12, 8))
+    back = orchestrator.load_run(orchestrator.save(r))
+    assert back.schema_version == orchestrator.SCHEMA_VERSION and not back.legacy
+    assert back.decision == r.decision and back.fit == r.fit
+    assert not orchestrator.render_markdown(back).startswith("> Legacy")

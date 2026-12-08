@@ -1,0 +1,432 @@
+{
+ "run_id": "legacy",
+ "facts": {
+  "notice_id": "DEMO-0001",
+  "title": "Enterprise Data Platform Modernization and AI Enablement Support Services",
+  "agency_path": "VETERANS AFFAIRS, DEPARTMENT OF.VETERANS AFFAIRS, DEPARTMENT OF.TECHNOLOGY ACQUISITION CENTER",
+  "agency_toptier": "Department of Veterans Affairs",
+  "agency_subtier": null,
+  "set_aside_code": "SBA",
+  "set_aside_category": "small_business",
+  "naics": "541512",
+  "response_deadline": "2027-01-08",
+  "days_until_deadline": 32,
+  "notice_type": "Combined Synopsis/Solicitation"
+ },
+ "opportunity": {
+  "noticeId": "DEMO-0001",
+  "title": "Enterprise Data Platform Modernization and AI Enablement Support Services",
+  "solicitationNumber": "36C10X26Q0142",
+  "agency": "VETERANS AFFAIRS, DEPARTMENT OF.VETERANS AFFAIRS, DEPARTMENT OF.TECHNOLOGY ACQUISITION CENTER",
+  "type": "Combined Synopsis/Solicitation",
+  "postedDate": "2026-11-30",
+  "responseDeadLine": "2027-01-08T14:00:00-05:00",
+  "naicsCode": "541512",
+  "setAside": "Total Small Business Set-Aside (FAR 19.5)",
+  "setAsideCode": "SBA",
+  "attachments": 1,
+  "uiLink": null,
+  "fixture": true,
+  "daysUntilDeadline": 32,
+  "placeOfPerformance": {
+   "city": {
+    "name": "Washington"
+   },
+   "state": {
+    "code": "DC"
+   }
+  },
+  "pointOfContact": [
+   {
+    "fullName": "Jordan Ellis",
+    "title": "Contracting Officer",
+    "email": "jordan.ellis@example.gov"
+   }
+  ]
+ },
+ "requirements": {
+  "scope_summary": "VA wants its benefits analytics platform modernized, reconciliation automated, and governed LLM query.",
+  "set_aside_text": "Total Small Business Set-Aside",
+  "naics": "541512",
+  "response_deadline": "2027-01-08",
+  "facility_clearance_level": "none",
+  "personnel_clearance_level": "public_trust",
+  "hosting_level": "fedramp_high",
+  "evaluation_basis": "Best value; technical approach significantly more important than price",
+  "requirements": [
+   {
+    "id": "R1",
+    "category": "technical",
+    "text": "Automate record-level reconciliation with a full audit trail.",
+    "citations": [
+     {
+      "paragraph_id": "pws#p5",
+      "quote": "detect, classify, and route record-level mismatches"
+     }
+    ]
+   },
+   {
+    "id": "R2",
+    "category": "technical",
+    "text": "Event-driven pipelines processing 20M+ records per day.",
+    "citations": [
+     {
+      "paragraph_id": "pws#p4",
+      "quote": "processing at least 20 million records per day"
+     }
+    ]
+   },
+   {
+    "id": "R3",
+    "category": "security",
+    "text": "Operate at FedRAMP High inside VA Enterprise Cloud.",
+    "citations": [
+     {
+      "paragraph_id": "pws#p8",
+      "quote": "All systems shall operate within the VA Enterprise Cloud at FedRAMP High"
+     }
+    ]
+   }
+  ],
+  "ambiguities": [
+   "Which LLMs are already approved inside VA Enterprise Cloud?"
+  ]
+ },
+ "requirements_grounding": {
+  "checked": 4,
+  "passed": 3,
+  "issues": [
+   {
+    "where": "R4",
+    "claim": "A made-up requirement with a fabricated quote.",
+    "problem": "quote not found in pws#p3: \"the contractor shall provide a blockchain ledger\""
+   }
+  ],
+  "removed_claims": []
+ },
+ "intel": {
+  "incumbents": [
+   {
+    "name": "Northwind Federal Solutions LLC (fictional)",
+    "awards": [
+     {
+      "award_id": "DEMO-36C10X21F0091",
+      "recipient": "Northwind Federal Solutions LLC (fictional)",
+      "amount_usd": 18400000.0,
+      "start": "2021-09-30",
+      "end": "2026-09-29",
+      "description": "Benefits analytics data warehouse operations and maintenance, batch ETL support and reporting"
+     }
+    ],
+    "total_usd": 18400000.0,
+    "relevance": "Runs the current benefits analytics warehouse"
+   }
+  ],
+  "comparable_low_usd": 3100000.0,
+  "comparable_median_usd": 6200000.0,
+  "comparable_high_usd": 18400000.0,
+  "awards_seen": 3,
+  "confidence": "moderate",
+  "notes": "Northwind holds the warehouse O&M and prior reconciliation work."
+ },
+ "model_scores": {
+  "technical_match": {
+   "score": 36,
+   "requirement_ids": [
+    "R1",
+    "R2"
+   ],
+   "reasoning": "Core strength"
+  },
+  "past_performance": {
+   "score": 14,
+   "requirement_ids": [],
+   "reasoning": "Commercial plus federal subcontract only"
+  },
+  "competitive_position": {
+   "score": 50,
+   "requirement_ids": [],
+   "reasoning": "Entrenched incumbent"
+  },
+  "gaps": [
+   "FedRAMP High delivery experience"
+  ],
+  "teaming_suggestions": [
+   "Team with a FedRAMP High experienced prime"
+  ]
+ },
+ "decision": {
+  "gates": [
+   {
+    "gate": "eligibility",
+    "status": "pass",
+    "reasoning": "Set-aside requires small_business; company holds small_business.",
+    "decided_by": "code",
+    "requires": "small_business set-aside",
+    "company": "small_business",
+    "sam_field": "typeOfSetAside",
+    "sam_value": "SBA",
+    "citations": []
+   },
+   {
+    "gate": "naics",
+    "status": "pass",
+    "reasoning": "Notice NAICS 541512 is in registered list.",
+    "decided_by": "code",
+    "requires": "NAICS 541512",
+    "company": "registered under 541511, 541512, 541519, 518210",
+    "sam_field": "naicsCode",
+    "sam_value": "541512",
+    "citations": []
+   },
+   {
+    "gate": "clearance",
+    "status": "pass",
+    "reasoning": "Needs facility none / personnel public_trust; company has facility none / personnel secret.",
+    "decided_by": "code",
+    "requires": "facility none, personnel public trust",
+    "company": "facility none, personnel up to secret",
+    "sam_field": null,
+    "sam_value": null,
+    "citations": []
+   },
+   {
+    "gate": "timeline",
+    "status": "pass",
+    "reasoning": "32 days until the deadline (minimum 10).",
+    "decided_by": "code",
+    "requires": "at least 10 days to respond",
+    "company": "32 days left",
+    "sam_field": "responseDeadLine",
+    "sam_value": "2027-01-08",
+    "citations": []
+   }
+  ],
+  "lines": [
+   {
+    "dimension": "technical_match",
+    "score": 36,
+    "max_score": 40,
+    "decided_by": "model",
+    "reasoning": "Core strength",
+    "requirement_ids": [
+     "R1",
+     "R2"
+    ]
+   },
+   {
+    "dimension": "past_performance",
+    "score": 14,
+    "max_score": 25,
+    "decided_by": "model",
+    "reasoning": "Commercial plus federal subcontract only",
+    "requirement_ids": []
+   },
+   {
+    "dimension": "compliance_readiness",
+    "score": 6,
+    "max_score": 15,
+    "decided_by": "code",
+    "reasoning": "Requires fedramp_high; company has delivered at fedramp_moderate.",
+    "requirement_ids": []
+   },
+   {
+    "dimension": "scale_and_value",
+    "score": 10,
+    "max_score": 10,
+    "decided_by": "code",
+    "reasoning": "Median comparable award $6,200,000 is within the $15,000,000 comfort limit.",
+    "requirement_ids": []
+   },
+   {
+    "dimension": "competitive_position",
+    "score": 10,
+    "max_score": 10,
+    "decided_by": "model",
+    "reasoning": "Entrenched incumbent",
+    "requirement_ids": []
+   }
+  ],
+  "total": 76,
+  "capped": false,
+  "recommendation": "bid",
+  "borderline": false,
+  "missing": [],
+  "gaps": [
+   "FedRAMP High delivery experience"
+  ],
+  "teaming_suggestions": [
+   "Team with a FedRAMP High experienced prime"
+  ]
+ },
+ "narrative": {
+  "headline": "Bid (76/100): clears the 70-point bid line; lowest: compliance readiness 6/15, past performance 14/25.",
+  "scope": [
+   {
+    "text": "VA wants its benefits analytics platform modernized, reconciliation automated, and governed LLM query.",
+    "kind": "judgment",
+    "citations": [],
+    "award_ids": []
+   },
+   {
+    "text": "Operate at FedRAMP High inside VA Enterprise Cloud.",
+    "kind": "fact",
+    "citations": [
+     {
+      "paragraph_id": "pws#p8",
+      "quote": "All systems shall operate within the VA Enterprise Cloud at FedRAMP High"
+     }
+    ],
+    "award_ids": []
+   },
+   {
+    "text": "Automate record-level reconciliation with a full audit trail.",
+    "kind": "fact",
+    "citations": [
+     {
+      "paragraph_id": "pws#p5",
+      "quote": "detect, classify, and route record-level mismatches"
+     }
+    ],
+    "award_ids": []
+   },
+   {
+    "text": "Event-driven pipelines processing 20M+ records per day.",
+    "kind": "fact",
+    "citations": [
+     {
+      "paragraph_id": "pws#p4",
+      "quote": "processing at least 20 million records per day"
+     }
+    ],
+    "award_ids": []
+   }
+  ],
+  "fit": [
+   {
+    "text": "FedRAMP High delivery experience",
+    "kind": "judgment",
+    "citations": [],
+    "award_ids": []
+   }
+  ],
+  "competition": [
+   {
+    "text": "Northwind Federal Solutions LLC (fictional): 1 related award(s), $18,400,000 total. Runs the current benefits analytics warehouse",
+    "kind": "fact",
+    "citations": [],
+    "award_ids": [
+     "DEMO-36C10X21F0091"
+    ]
+   }
+  ],
+  "next_steps": [
+   "Teaming: Team with a FedRAMP High experienced prime",
+   "Response due 2027-01-08 (32 days)."
+  ],
+  "open_questions": [
+   "Which LLMs are already approved inside VA Enterprise Cloud?"
+  ]
+ },
+ "narrative_grounding": {
+  "checked": 6,
+  "passed": 6,
+  "issues": [],
+  "removed_claims": []
+ },
+ "breaks": [
+  {
+   "stage": "reconcile",
+   "field": "requirement R4",
+   "system_of_record": null,
+   "found": "A made-up requirement with a fabricated quote.",
+   "resolution": "removed",
+   "note": "No citation matched the source text."
+  },
+  {
+   "stage": "enrich",
+   "field": "award_id",
+   "system_of_record": null,
+   "found": "MADE-UP-999",
+   "resolution": "removed",
+   "note": "Northwind: award id never returned by USAspending."
+  },
+  {
+   "stage": "score",
+   "field": "competitive_position",
+   "system_of_record": "0..10",
+   "found": "50",
+   "resolution": "auto_corrected",
+   "note": "Model score outside the rubric range; clamped."
+  }
+ ],
+ "sources": {
+  "pws#p4": "3.1 Data Pipeline Modernization. The Contractor shall migrate existing batch ETL jobs to an event-driven architecture capable of processing at least 20 million records per day, with end-to-end lineage for every record.",
+  "pws#p5": "3.2 Automated Reconciliation. The Contractor shall design and implement automated reconciliation services that detect, classify, and route record-level mismatches between the system of record and downstream stores, with a full audit trail of every automated correction.",
+  "pws#p8": "3.5 Security and Compliance. All systems shall operate within the VA Enterprise Cloud at FedRAMP High. Contractor personnel require a favorably adjudicated Tier 2 (Moderate Risk) background investigation before receiving system access. No facility clearance is required."
+ },
+ "degraded": [],
+ "audit": {
+  "input_hash": "1e08edcba1958e21",
+  "prompt_version": "2026-12-07.4",
+  "models": {
+   "extract": "claude-sonnet-5-5",
+   "intel": "claude-sonnet-5-5",
+   "judge": "claude-opus-5-5"
+  },
+  "cache_hits": [],
+  "decided_by_code": 8,
+  "decided_by_model": 3,
+  "extra": {}
+ },
+ "elapsed_s": 0.1,
+ "cost": {
+  "per_model": {
+   "claude-sonnet-5-5": {
+    "input": 3000,
+    "output": 600,
+    "cache_read": 0,
+    "calls": 3,
+    "usd": null
+   },
+   "claude-opus-5-5": {
+    "input": 1000,
+    "output": 200,
+    "cache_read": 0,
+    "calls": 1,
+    "usd": null
+   }
+  },
+  "total_usd": null
+ },
+ "events": [
+  {
+   "t": 0.06,
+   "agent": "ingest",
+   "kind": "stage",
+   "status": "start",
+   "summary": "start"
+  },
+  {
+   "t": 0.06,
+   "agent": "orchestrator",
+   "kind": "tool_call",
+   "tool": "get_opportunity",
+   "args": {
+    "notice_id": "DEMO-0001"
+   },
+   "summary": "get_opportunity({\"notice_id\": \"DEMO-0001\"})"
+  },
+  {
+   "t": 0.09,
+   "agent": "orchestrator",
+   "kind": "tool_call",
+   "tool": "read_document",
+   "args": {
+    "notice_id": "DEMO-0001",
+    "doc_id": "desc"
+   },
+   "summary": "read_document({\"notice_id\": \"DEMO-0001\", \"doc_id\": \"desc\"})"
+  }
+ ]
+}

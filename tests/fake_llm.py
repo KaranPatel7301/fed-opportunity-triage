@@ -72,10 +72,23 @@ INTEL = {
     "notes": "Northwind holds the warehouse O&M and prior reconciliation work.",
 }
 
-SCORES = {
-    "technical_match": {"score": 36, "requirement_ids": ["R1", "R2"], "reasoning": "Core strength"},
-    "past_performance": {"score": 14, "reasoning": "Commercial plus federal subcontract only"},
-    "competitive_position": {"score": 50, "reasoning": "Entrenched incumbent"},  # out of range on purpose
+FIT = {
+    "coverage": [
+        {"requirement_id": "R1", "coverage": "covered", "capability_id": "C1",
+         "reason": "Reconciliation services with audit trails are C1's core evidence."},
+        {"requirement_id": "R2", "coverage": "covered", "capability_id": "C2",
+         "reason": "C2 migrated batch ETL to streaming with per-record lineage."},
+        {"requirement_id": "R4", "coverage": "covered", "capability_id": "C3",
+         "reason": "Planted: R4 was removed in reconcile, so this label must be dropped."},
+    ],
+    "references": [
+        {"reference_id": "P1", "relevance": "same_work", "requirement_ids": ["R1"],
+         "reason": "Reconciliation engine and agent tooling."},
+        {"reference_id": "P2", "relevance": "same_work", "requirement_ids": ["R2"],
+         "reason": "Federal data pipeline modernization."},
+        {"reference_id": "P9", "relevance": "same_work", "requirement_ids": ["R1"],
+         "reason": "Planted: no such reference in the profile."},
+    ],
     "gaps": ["FedRAMP High delivery experience"],
     "teaming_suggestions": ["Team with a FedRAMP High experienced prime"],
 }
@@ -107,15 +120,26 @@ REQUIREMENTS_2 = {
     "requirements": [
         {"id": "R1", "category": "security", "text": "TOP SECRET facility clearance at award.",
          "citations": [c("sow#p3", "The Contractor shall possess a TOP SECRET Facility Clearance (FCL) at the time of award")]},
+        {"id": "R2", "category": "technical", "text": "Install Cat 6A copper and single-mode fiber in a SCIF.",
+         "citations": [c("sow#p2", "install Category 6A copper cabling, single-mode fiber backbone")]},
+        {"id": "R3", "category": "personnel", "text": "Installers hold BICSI Installer 2 or higher.",
+         "citations": [c("sow#p4", "all installers shall hold BICSI Installer 2 certification or higher")]},
     ],
     "ambiguities": [],
 }
-INTEL_2 = {"candidates": [], "searches_run": [], "confidence": "low", "notes": "Not our line of work."}
-SCORES_2 = {
-    "technical_match": {"score": 2, "reasoning": "Cabling is outside scope"},
-    "past_performance": {"score": 0, "reasoning": "None"},
-    "competitive_position": {"score": 5, "reasoning": "Unknown"},
-    "gaps": ["8(a)", "FCL", "cabling"], "teaming_suggestions": [],
+INTEL_2 = {"candidates": [
+    {"award_id": "DEMO-W91XYZ22C0012", "label": "same_work", "reason": "SCIF cabling and fiber at Redstone Arsenal."}],
+    "searches_run": [], "confidence": "high", "notes": "One prior award for the same SCIF cabling work."}
+FIT_2 = {
+    "coverage": [
+        {"requirement_id": "R2", "coverage": "not_covered", "capability_id": None, "reason": "No cabling work."},
+        {"requirement_id": "R3", "coverage": "not_covered", "capability_id": None, "reason": "No BICSI installers."},
+    ],
+    "references": [
+        {"reference_id": "P1", "relevance": "unrelated", "requirement_ids": [], "reason": "Software, not cabling."},
+        {"reference_id": "P2", "relevance": "unrelated", "requirement_ids": [], "reason": "Software, not cabling."},
+    ],
+    "gaps": ["No structured cabling work", "No cleared installers"], "teaming_suggestions": [],
 }
 NARRATIVE_2 = {
     "headline": "No bid: 8(a) set-aside and a TOP SECRET facility clearance we don't have.",
@@ -124,7 +148,7 @@ NARRATIVE_2 = {
     "fit": [], "competition": [], "next_steps": [], "open_questions": [],
 }
 
-_BY_FIELD = {"requirements": "req", "technical_match": "scores", "scope": "narrative", "decisions": "screen"}
+_BY_FIELD = {"requirements": "req", "coverage": "fit", "scope": "narrative", "decisions": "screen"}
 
 
 class FakeMessages:
@@ -144,8 +168,8 @@ class FakeMessages:
             kind = next(v for k, v in _BY_FIELD.items() if k in props)
             if kind == "req":
                 return _json(REQUIREMENTS_2 if second else REQUIREMENTS)
-            if kind == "scores":
-                return _json(SCORES_2 if second else SCORES)
+            if kind == "fit":
+                return _json(FIT_2 if second else FIT)
             if kind == "narrative":
                 if second:
                     return _json(NARRATIVE_2)

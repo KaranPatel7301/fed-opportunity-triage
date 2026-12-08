@@ -25,7 +25,7 @@ from triage.config import settings
 from triage.trace import Trace
 
 # bump when prompts or schemas change, so the replay cache doesn't serve stale outputs
-PROMPT_VERSION = "2026-12-07.5"
+PROMPT_VERSION = "2026-12-07.6"
 
 T = TypeVar("T", bound=BaseModel)
 

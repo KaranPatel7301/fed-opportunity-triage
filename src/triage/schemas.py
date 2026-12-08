@@ -19,7 +19,7 @@ HostingLevel = Literal[
     "none", "fedramp_low", "fedramp_moderate", "fedramp_high", "il2", "il4", "il5", "il6", "not_stated"
 ]
 Recommendation = Literal["bid", "bid_with_teaming", "no_bid", "needs_review"]
-DecidedBy = Literal["code", "model"]
+DecidedBy = Literal["code", "model", "model_labels"]  # model_labels: Claude labeled, code computed the points
 
 
 class Citation(BaseModel):
@@ -88,8 +88,40 @@ class Judgment(BaseModel):
     reasoning: str = Field(description="One or two sentences")
 
 
+Coverage = Literal["covered", "partial", "not_covered"]
+
+
+class RequirementCoverage(BaseModel):
+    requirement_id: str = Field(description="Id from 'Requirements to assess', e.g. R2")
+    coverage: Coverage = Field(description="covered: a listed capability does this work with evidence; "
+                                           "partial: overlaps but misses part of it; not_covered: no listed capability")
+    capability_id: str | None = Field(description="Profile capability id (C1, C2, ...) behind covered or partial; "
+                                                  "null when not_covered")
+    reason: str = Field(description="One sentence")
+
+
+class ReferenceRelevance(BaseModel):
+    reference_id: str = Field(description="Profile past performance id (P1, P2, ...)")
+    relevance: Literal["same_work", "related", "unrelated"] = Field(
+        description="same_work: substantially the work this notice asks for; related: overlapping technology "
+                    "or domain; unrelated")
+    requirement_ids: list[str] = Field(default_factory=list, description="Requirements this reference speaks to")
+    reason: str = Field(description="One sentence")
+
+
+class FitAssessment(BaseModel):
+    """Labels only. rules.fit_lines turns them into points, so the same labels always give the
+    same score."""
+
+    coverage: list[RequirementCoverage]
+    references: list[ReferenceRelevance]
+    gaps: list[str] = Field(description="Plainly named gaps, one short sentence each")
+    teaming_suggestions: list[str] = Field(default_factory=list)
+
+
 class ModelScores(BaseModel):
-    """Only the dimensions that need judgment. Everything else is scored in code."""
+    """Legacy (schema_version 1): the model picked the three judgment scores directly. Kept only
+    so results saved before classify-then-score still load."""
 
     technical_match: Judgment = Field(description="0 to 40")
     past_performance: Judgment = Field(description="0 to 25")
@@ -217,6 +249,8 @@ class ScoreLine(BaseModel):
     reasoning: str
     requirement_ids: list[str] = Field(default_factory=list)
     citations: list[Citation] = Field(default_factory=list)  # source clauses behind a code-decided line
+    award_ids: list[str] = Field(default_factory=list)  # USAspending awards behind the line
+    profile_ids: list[str] = Field(default_factory=list)  # capability / past performance ids behind the line
     known: bool = True  # False: the data was missing; score is 0 and the decision uses bounds
 
 

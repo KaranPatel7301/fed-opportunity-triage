@@ -11,16 +11,22 @@ cleared_staff: { tier2_public_trust: 14, secret: 2, top_secret: 0 }
 headcount: 38
 max_comfortable_contract_value_usd: 15000000
 
+# ids (C1.., P1..) are what the judge cites; code rejects any id not listed here
 core_capabilities:
-  - name: High-volume data reconciliation
+  - id: C1
+    name: High-volume data reconciliation
     evidence: Built reconciliation services processing tens of millions of financial records daily (Kafka, FastAPI, Pydantic, SQLAlchemy) with full audit trails.
-  - name: Event-driven data pipelines
+  - id: C2
+    name: Event-driven data pipelines
     evidence: Migrated nightly batch ETL to Kafka-based streaming with per-record lineage for a regulated financial client.
-  - name: LLM applications in regulated environments
+  - id: C3
+    name: LLM applications in regulated environments
     evidence: Deployed agentic assistants over internal databases with token-based authorization checks before any answer is returned.
-  - name: MCP tool layers for agents
+  - id: C4
+    name: MCP tool layers for agents
     evidence: Built an MCP server exposing approved data tools to agents, with per-call identity logging.
-  - name: Cloud delivery
+  - id: C5
+    name: Cloud delivery
     evidence: Java/Spring Boot and Python services packaged with Docker and deployed on AWS (EC2, RDS).
 
 gaps:
@@ -28,10 +34,15 @@ gaps:
   - No federal prime contract past performance; two subcontract references
   - No structured cabling, construction, or facilities work
 
+# role sets the weight in rules.past_performance_line: federal_prime 1.0, federal_sub 0.6, commercial 0.35
 past_performance:
-  - client: Large asset manager (commercial)
+  - id: P1
+    client: Large asset manager (commercial)
+    role: commercial
     scope: Reconciliation engine and MCP-based agent tooling
     years: 2024-2026
-  - client: Federal civilian agency (as subcontractor)
+  - id: P2
+    client: Federal civilian agency (as subcontractor)
+    role: federal_sub
     scope: Data pipeline modernization
     years: 2023-2025

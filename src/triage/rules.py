@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import math
 import statistics
 from datetime import date, datetime
 from pathlib import Path
@@ -32,8 +33,10 @@ from triage.schemas import (
     CompetitiveIntel,
     Decision,
     Facts,
+    FitAssessment,
+    ReferenceRelevance,
+    RequirementCoverage,
     GateResult,
-    ModelScores,
     RequirementsExtraction,
     ScoreLine,
     ScreenDecision,
@@ -384,17 +387,177 @@ def scale_score(intel: VerifiedIntel, profile: dict[str, Any]) -> ScoreLine:
     return ScoreLine(dimension="scale_and_value", score=score, max_score=10, decided_by="code", reasoning=why)
 
 
-def clamp_model_scores(ms: ModelScores) -> tuple[list[ScoreLine], list[Break]]:
-    lines, breaks = [], []
-    for dim in ("technical_match", "past_performance", "competitive_position"):
-        j = getattr(ms, dim)
-        s = max(0, min(MAX[dim], j.score))
-        if s != j.score:
-            breaks.append(Break(stage="score", field=dim, system_of_record=f"0..{MAX[dim]}", found=str(j.score),
-                                resolution="auto_corrected", note="Model score outside the rubric range; clamped."))
-        lines.append(ScoreLine(dimension=dim, score=s, max_score=MAX[dim], decided_by="model",
-                               reasoning=j.reasoning, requirement_ids=j.requirement_ids))
-    return lines, breaks
+# ---------------------------------------------------------------- fit: model labels in, points out
+# Claude labels; these formulas turn labels into points. Same labels, same score, every run.
+SCORED_CATEGORIES = ("technical", "personnel")  # requirements the technical score is measured against
+COVERAGE_CREDIT = {"covered": 1.0, "partial": 0.5, "not_covered": 0.0}
+ROLE_WEIGHT = {"federal_prime": 1.0, "federal_sub": 0.6, "commercial": 0.35}
+RELEVANCE_WEIGHT = {"same_work": 1.0, "related": 0.5, "unrelated": 0.0}
+SECOND_REFERENCE = 0.25  # the second-best reference adds a quarter of its value
+DEFAULT_RECENCY_YEARS = 5
+_NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+                 "ten": 10}
+
+
+def half_up(x: float) -> int:
+    """Round half up (Python's round() is half-to-even, which would make 32.5 and 33.5 disagree)."""
+    return int(math.floor(x + 0.5))
+
+
+def scored_requirements(req: RequirementsExtraction) -> list:
+    return [r for r in req.requirements if r.category in SCORED_CATEGORIES]
+
+
+def _profile_ids(profile: dict[str, Any], key: str) -> dict[str, dict[str, Any]]:
+    return {str(x["id"]): x for x in profile.get(key, []) if isinstance(x, dict) and "id" in x}
+
+
+def check_fit(fit: FitAssessment, req: RequirementsExtraction,
+              profile: dict[str, Any]) -> tuple[FitAssessment, list[Break]]:
+    """Validate every label against the verified requirements and the profile.
+
+    - a label for a requirement that isn't verified and scored is dropped; repeats are dropped
+    - covered/partial must name a capability the profile lists, else it counts as not covered
+    - a scored requirement the model skipped counts as not covered
+    - unknown reference ids are dropped; an unlabeled reference counts as unrelated
+    """
+    breaks: list[Break] = []
+
+    def brk(field: str, found: str, resolution: str, note: str) -> None:
+        breaks.append(Break(stage="score", field=field, system_of_record=None, found=found,
+                            resolution=resolution, note=note))
+
+    scored = [r.id for r in scored_requirements(req)]
+    all_ids = {r.id for r in req.requirements}
+    caps = _profile_ids(profile, "core_capabilities")
+    refs = _profile_ids(profile, "past_performance")
+
+    cov: dict[str, RequirementCoverage] = {}
+    for c in fit.coverage:
+        if c.requirement_id not in scored:
+            brk("coverage", c.requirement_id, "removed", "Label for a requirement that isn't a verified "
+                "technical or personnel requirement.")
+        elif c.requirement_id in cov:
+            brk("coverage", c.requirement_id, "removed", "Repeated label; the first was kept.")
+        elif c.coverage != "not_covered" and c.capability_id not in caps:
+            brk("coverage", f"{c.requirement_id} -> {c.capability_id}", "auto_corrected",
+                "Capability not in the profile; counted as not covered.")
+            cov[c.requirement_id] = c.model_copy(update={"coverage": "not_covered", "capability_id": None})
+        else:
+            cov[c.requirement_id] = c.model_copy(update={"capability_id": c.capability_id
+                                                         if c.coverage != "not_covered" else None})
+    for rid in scored:
+        if rid not in cov:
+            brk("coverage", rid, "auto_corrected", "Requirement was not assessed; counted as not covered.")
+            cov[rid] = RequirementCoverage(requirement_id=rid, coverage="not_covered", capability_id=None,
+                                           reason="Not assessed.")
+
+    ref: dict[str, ReferenceRelevance] = {}
+    for x in fit.references:
+        if x.reference_id not in refs:
+            brk("references", x.reference_id, "removed", "Reference id not in the profile.")
+        elif x.reference_id in ref:
+            brk("references", x.reference_id, "removed", "Repeated label; the first was kept.")
+        else:
+            ref[x.reference_id] = x.model_copy(update={"requirement_ids": [i for i in x.requirement_ids
+                                                                           if i in all_ids]})
+    for pid in refs:
+        ref.setdefault(pid, ReferenceRelevance(reference_id=pid, relevance="unrelated", reason="Not assessed."))
+
+    return fit.model_copy(update={"coverage": [cov[r] for r in scored],
+                                  "references": [ref[p] for p in refs]}), breaks
+
+
+def recency_window(paragraphs: dict[str, str]) -> tuple[int, Citation | None]:
+    """Years of past performance the evaluation counts, read from the documents
+    ("within the last three years"). Default 5 when the documents don't say."""
+    pat = re.compile(r"(?:last|past)\s+(\d+|" + "|".join(_NUMBER_WORDS) + r")\s+years", re.I)
+    for pid, text in paragraphs.items():
+        if "past performance" in text.lower() and (m := pat.search(text)):
+            n = m.group(1).lower()
+            return (int(n) if n.isdigit() else _NUMBER_WORDS[n]), Citation(paragraph_id=pid, quote=m.group(0))
+    return DEFAULT_RECENCY_YEARS, None
+
+
+def _end_year(years: Any) -> int | None:
+    found = re.findall(r"\d{4}", str(years))
+    return int(found[-1]) if found else None
+
+
+def _unknown(dim: str, why: str) -> ScoreLine:
+    return ScoreLine(dimension=dim, score=0, max_score=MAX[dim], decided_by="code", reasoning=why, known=False)
+
+
+def technical_line(fit: FitAssessment | None, req: RequirementsExtraction) -> ScoreLine:
+    """technical_match = 40 x (covered + 0.5 x partial) / scored requirements, rounded half up."""
+    reqs = scored_requirements(req)
+    if fit is None:
+        return _unknown("technical_match", "Not scored: the fit labels are unavailable.")
+    if not reqs:
+        return _unknown("technical_match", "No verified technical or personnel requirements to measure against.")
+    n = len(reqs)
+    full = [c for c in fit.coverage if c.coverage == "covered"]
+    part = [c for c in fit.coverage if c.coverage == "partial"]
+    pts = half_up(40 * (len(full) + 0.5 * len(part)) / n)
+    return ScoreLine(
+        dimension="technical_match", score=pts, max_score=40, decided_by="model_labels",
+        reasoning=f"{len(full)} of {n} requirements covered, {len(part)} partial: "
+                  f"40 x ({len(full)} + 0.5 x {len(part)}) / {n} = {pts}.",
+        requirement_ids=[c.requirement_id for c in full + part],
+        profile_ids=list(dict.fromkeys(c.capability_id for c in full + part if c.capability_id)))
+
+
+def past_performance_line(fit: FitAssessment | None, profile: dict[str, Any], paragraphs: dict[str, str],
+                          today: date) -> ScoreLine:
+    """Each reference is worth 25 x role weight x relevance weight, and 0 if it ended before the
+    evaluation window. past_performance = best + 0.25 x second best, capped at 25, rounded half up."""
+    if fit is None:
+        return _unknown("past_performance", "Not scored: the reference labels are unavailable.")
+    window, cite = recency_window(paragraphs)
+    refs = _profile_ids(profile, "past_performance")
+    valued = []
+    for lab in fit.references:
+        p = refs[lab.reference_id]
+        end = _end_year(p.get("years"))
+        recent = end is not None and end >= today.year - window
+        v = 25 * ROLE_WEIGHT.get(p.get("role"), 0) * RELEVANCE_WEIGHT[lab.relevance] * (1 if recent else 0)
+        valued.append((v, lab, p, recent))
+    valued.sort(key=lambda t: t[0], reverse=True)
+    best = valued[0][0] if valued else 0
+    second = valued[1][0] if len(valued) > 1 else 0
+    pts = min(25, half_up(best + SECOND_REFERENCE * second))
+    parts = [f"{lab.reference_id} {p.get('role', '?').replace('_', ' ')}, {lab.relevance.replace('_', ' ')}"
+             + ("" if recent else f", outside {window}-year window") + f" = {v:.1f}"
+             for v, lab, p, recent in valued[:2]]
+    return ScoreLine(
+        dimension="past_performance", score=pts, max_score=25, decided_by="model_labels",
+        reasoning="; ".join(parts) + f". Best + 0.25 x second = {pts}.",
+        requirement_ids=list(dict.fromkeys(i for v, lab, _, _ in valued if v for i in lab.requirement_ids)),
+        profile_ids=[lab.reference_id for v, lab, _, _ in valued if v],
+        citations=[cite] if cite else [])
+
+
+def competitive_line(intel: VerifiedIntel, reviewed: bool) -> ScoreLine:
+    """From the verified award labels: no same-work or adjacent holders 10, adjacent only 7,
+    one same-work incumbent 5, two or more 3. Unknown if the awards were never reviewed."""
+    if not reviewed:
+        return _unknown("competitive_position", "Not scored: awards were not reviewed (intel step unavailable).")
+    n, adj = len(intel.incumbents), len(intel.adjacent)
+    pts = 10 if n == 0 and adj == 0 else 7 if n == 0 else 5 if n == 1 else 3
+    who = ", ".join(i.name for i in intel.incumbents[:3]) or ", ".join(i.name for i in intel.adjacent[:3])
+    what = (f"{n} same-work incumbent{'s' if n != 1 else ''}" if n else
+            f"adjacent work only ({adj})" if adj else "no same-work or adjacent awards found")
+    return ScoreLine(
+        dimension="competitive_position", score=pts, max_score=10, decided_by="model_labels",
+        reasoning=f"{what}{f' ({who})' if who else ''}: {pts}.",
+        award_ids=[a.award_id for i in (intel.incumbents or intel.adjacent) for a in i.awards])
+
+
+def fit_lines(fit: FitAssessment | None, req: RequirementsExtraction, profile: dict[str, Any],
+              intel: VerifiedIntel, intel_reviewed: bool, paragraphs: dict[str, str],
+              today: date) -> list[ScoreLine]:
+    return [technical_line(fit, req), past_performance_line(fit, profile, paragraphs, today),
+            competitive_line(intel, intel_reviewed)]
 
 
 MODEL_DIMS = ("technical_match", "past_performance", "competitive_position")
@@ -467,7 +630,7 @@ def fallback_intel(rows: dict[str, dict[str, Any]]) -> CompetitiveIntel:
 
 
 def build_narrative(
-    facts: Facts, req: RequirementsExtraction, intel: VerifiedIntel, d: Decision, ms: ModelScores | None
+    facts: Facts, req: RequirementsExtraction, intel: VerifiedIntel, d: Decision, fit: FitAssessment | None
 ) -> Narrative:
     """The brief's text, written by code from verified data. Same inputs, same words, every time.
 
@@ -502,8 +665,14 @@ def build_narrative(
         scope.append(Claim(text=req.scope_summary, kind="judgment"))
     scope += [Claim(text=r.text, kind="fact", citations=r.citations[:1]) for r in reqs[:6]]
 
-    # scores and their reasons are already in the decision table; this section is just the gaps
-    fit = [Claim(text=g, kind="judgment") for g in d.gaps]
+    # scores and their reasons are already in the decision table; this section is the gaps:
+    # requirements labeled not covered or partial (cited), then the judge's own gap notes
+    by_id = {r.id: r for r in req.requirements}
+    fit_claims = [Claim(text=f"{'Not covered' if c.coverage == 'not_covered' else 'Partly covered'}: "
+                             f"{by_id[c.requirement_id].text}", kind="judgment",
+                        citations=by_id[c.requirement_id].citations[:1])
+                  for c in (fit.coverage if fit else []) if c.coverage != "covered" and c.requirement_id in by_id]
+    fit_claims += [Claim(text=g, kind="judgment") for g in d.gaps]
 
     competition = [Claim(text=f"{i.name}: {len(i.awards)} same-work award(s), ${i.total_usd:,.0f} total.",
                          kind="fact", award_ids=[a.award_id for a in i.awards]) for i in intel.incumbents[:3]]
@@ -531,7 +700,7 @@ def build_narrative(
             steps.append("Have a capture lead review before deciding; the score is not conclusive.")
         if facts.response_deadline:
             steps.append(f"Response due {facts.response_deadline} ({facts.days_until_deadline} days).")
-    return Narrative(headline=headline, scope=scope, fit=fit, competition=competition, next_steps=steps,
+    return Narrative(headline=headline, scope=scope, fit=fit_claims, competition=competition, next_steps=steps,
                      open_questions=list(req.ambiguities))
 
 
