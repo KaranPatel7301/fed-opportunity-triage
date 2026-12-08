@@ -407,17 +407,21 @@ def build_narrative(
              "needs_review": "Needs review"}[d.recommendation]
     failed = [g for g in d.gates if g.status == "fail"]
     unknown = [g for g in d.gates if g.status == "unknown"]
+    if d.missing and not failed:
+        return_headline = "Needs review: the documents don't say enough to judge this, so no score or recommendation is given."
+    else:
+        return_headline = None
     if failed:
         reason = "fails " + ", ".join(g.gate for g in failed)
     elif d.missing:
-        reason = "not enough to judge, so no recommendation is made"
+        reason = ""
     else:
         low = sorted(d.lines, key=lambda l: l.score / l.max_score)[:2]
         band = ("clears the 70-point bid line" if d.total >= 70 else "between 50 and 70" if d.total >= 50
                 else "below the 50-point line")
         reason = f"{band}; lowest: " + ", ".join(
             f"{l.dimension.replace('_', ' ')} {l.score}/{l.max_score}" for l in low)
-    headline = f"{label} ({d.total}/100): {reason}." + (" Borderline score." if d.borderline else "")
+    headline = return_headline or (f"{label} ({d.total}/100): {reason}." + (" Borderline score." if d.borderline else ""))
 
     order = {"eligibility": 0, "security": 1, "technical": 2, "personnel": 3, "schedule": 4, "evaluation": 5}
     reqs = sorted(req.requirements, key=lambda r: order.get(r.category, 9))
@@ -460,9 +464,13 @@ def screen(summaries: list[dict[str, Any]], profile: dict[str, Any], today: date
             why.append(f"only {f.days_until_deadline} days left")
         decisions.append(ScreenDecision(notice_id=f.notice_id, priority="skip" if why else "deep_triage",
                                         reason="; ".join(why) or "passes metadata gates"))
-    # most time left first, so the deep triage budget goes where a bid is still possible
+    # notices with attachments first (they have a PWS to read), then the most time left
     days = {s["noticeId"]: normalize(s, today).days_until_deadline or -1 for s in summaries}
-    decisions.sort(key=lambda x: (x.priority != "deep_triage", -days[x.notice_id]))
+    files = {s["noticeId"]: s.get("attachments") or 0 for s in summaries}
+    for d in decisions:
+        if d.priority == "deep_triage" and not files[d.notice_id]:
+            d.reason += "; no attachments yet, so likely too thin to judge"
+    decisions.sort(key=lambda x: (x.priority != "deep_triage", files[x.notice_id] == 0, -days[x.notice_id]))
     return ScreenResult(decisions=decisions)
 
 

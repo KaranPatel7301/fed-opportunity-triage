@@ -217,7 +217,7 @@ function showBrief({ result: r, error }) {
   $("brief").innerHTML = notes + `
     <div class="verdict">
       <div class="rec ${d.recommendation}">${d.recommendation.replace(/_/g, " ").toUpperCase()}</div>
-      <div class="score">${d.total}<small> / 100</small></div>
+      <div class="score">${d.missing.length ? '<small>not scored</small>' : `${d.total}<small> / 100</small>`}</div>
       <div style="flex:1"><p class="headline">${esc(n.headline)}</p><div class="bar">${segs}</div></div>
     </div>
     <div style="font-size:12px;color:var(--soft);margin-top:8px">${esc(f.agency_toptier)} · NAICS ${esc(f.naics)} · set-aside ${esc(f.set_aside_category || "none")} · due ${esc(f.response_deadline)} (${f.days_until_deadline} days)${d.capped ? " · <b style='color:var(--fail)'>capped by a failed gate</b>" : ""}</div>

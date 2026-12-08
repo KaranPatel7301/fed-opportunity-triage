@@ -199,7 +199,8 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
     model_lines, clamp_breaks = rules.clamp_model_scores(ms) if ms else ([], [])
     breaks += clamp_breaks
     decision = rules.decide(gate_results, code_lines + model_lines, ms)
-    trace.stage("score", "done", f"{decision.recommendation} ({decision.total}/100)"
+    trace.stage("score", "done", f"{decision.recommendation} "
+                                 + ("(not scored)" if decision.missing else f"({decision.total}/100)")
                                  + (", borderline" if decision.borderline else ""))
 
     # 7 write (code) ------------------------------------------------------

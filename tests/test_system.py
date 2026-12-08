@@ -77,11 +77,18 @@ def test_buying_office_used_for_baseline():
     assert rules.subtier_agency("VETERANS AFFAIRS, DEPARTMENT OF.VETERANS AFFAIRS, DEPARTMENT OF.TAC") is None
 
 
-async def test_search_awards_accepts_a_single_keyword_string():
+async def test_search_awards_accepts_string_and_json_string_keywords():
     async with Client(server) as c:
-        res = await c.call_tool("search_awards", {"agency": "Department of Veterans Affairs",
-                                                  "keywords": "reconciliation"})
-        assert not res.is_error and "DEMO-36C10X22F0177" in res.content[0].text
+        for kw in ("reconciliation", '["reconciliation"]', ["reconciliation"]):
+            res = await c.call_tool("search_awards", {"agency": "Department of Veterans Affairs", "keywords": kw})
+            assert not res.is_error and "DEMO-36C10X22F0177" in res.content[0].text, kw
+
+
+def test_screen_prefers_notices_with_attachments():
+    base = {"setAsideCode": "SBA", "naicsCode": "541512"}
+    summaries = [base | {"noticeId": "thin", "responseDeadLine": "2099-06-01", "attachments": 0},
+                 base | {"noticeId": "full", "responseDeadLine": "2099-01-01", "attachments": 2}]
+    assert rules.screen(summaries, rules.load_profile()).decisions[0].notice_id == "full"
 
 
 def test_structured_output_schemas_are_strict():

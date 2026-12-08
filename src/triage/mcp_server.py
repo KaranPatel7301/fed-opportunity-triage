@@ -53,6 +53,21 @@ def _err(exc: Exception) -> dict[str, Any]:
     return {"error": type(exc).__name__, "detail": str(exc)}
 
 
+def _keyword_list(keywords: list[str] | str | None) -> list[str] | None:
+    """Models sometimes send one phrase, or a JSON list encoded as a string. Normalize both."""
+    if isinstance(keywords, str):
+        text = keywords.strip()
+        if text.startswith("["):
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, list):
+                    return [str(k) for k in parsed if str(k).strip()] or None
+            except json.JSONDecodeError:
+                pass
+        return [text] if text else None
+    return keywords or None
+
+
 @server.tool()
 def search_opportunities(
     keywords: str | None = None,
@@ -116,8 +131,7 @@ def search_awards(
     top-tier awarding agency (e.g. 'Department of Defense'); subagency narrows to the buying
     office (e.g. 'Department of the Navy'). keywords is a list of short phrases. Use this to
     find likely incumbents and typical contract values for similar work."""
-    if isinstance(keywords, str):  # models sometimes send one string; accept it instead of rejecting
-        keywords = [keywords]
+    keywords = _keyword_list(keywords)
     try:
         return spending.search_awards(keywords, agency, naics, years_back, min(limit, 25), subagency)
     except QuotaError as exc:
