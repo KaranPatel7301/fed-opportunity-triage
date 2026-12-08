@@ -1312,30 +1312,42 @@ async def test_guarded_stage_deadline_uses_fallback(monkeypatch):
 
 
 async def test_corrupt_replay_file_is_a_miss_not_a_fallback(tmp_path):
+    import json
+
+    from pydantic import ValidationError
     from triage.llm import LLM
+    from triage.schemas import RequirementsExtraction
     from triage.trace import Trace
     from fake_llm import FakeAnthropic
 
+    agent, model, system, user = "extractor", "fake", "sys", "user for cache key"
     fake = FakeAnthropic()
     llm = LLM(Trace("cache"), fake, cache=True, cache_dir=tmp_path)
-    key = llm._key("extractor", "m", "sys", "user", "RequirementsExtraction")
-    (tmp_path / f"{key}.json").write_text("{not-json")
-    # structured will call the model (miss) instead of raising on the corrupt file
-    from triage.schemas import RequirementsExtraction
-    from triage.agents import extractor
-    # use a tiny structured call path
-    out = await llm.structured("extractor", "fake", "sys", "Opportunity metadata from SAM.gov:\n{}\n\nDocuments:\n[pws#p1] hi\n",
-                               RequirementsExtraction, cache=True)
+    key = llm._key(agent, model, system, user, RequirementsExtraction.__name__)
+    path = tmp_path / f"{key}.json"
+    path.write_text("{not-json")
+
+    out = await llm.structured(agent, model, system, user, RequirementsExtraction, cache=True)
     assert isinstance(out, RequirementsExtraction)
     assert len(fake.messages.calls) == 1
     assert llm.cache_hits == []  # corrupt file must not count as a hit
+    # corrupt entry replaced with a usable result under the same key
+    saved = json.loads(path.read_text())
+    assert RequirementsExtraction.model_validate(saved["output"]) == out
+
+    # second call with the same inputs must replay the repaired file
+    out2 = await llm.structured(agent, model, system, user, RequirementsExtraction, cache=True)
+    assert out2 == out and len(fake.messages.calls) == 1 and llm.cache_hits == ["extractor"]
 
 
 async def test_max_tokens_cut_off_skips_schema_retry():
     from types import SimpleNamespace
+
+    import pytest
+    from pydantic import ValidationError
     from triage.llm import LLM
-    from triage.trace import Trace
     from triage.schemas import FitAssessment
+    from triage.trace import Trace
 
     class CutOff:
         def __init__(self):
@@ -1352,11 +1364,8 @@ async def test_max_tokens_cut_off_skips_schema_retry():
 
     client = SimpleNamespace(messages=CutOff())
     llm = LLM(Trace("cut"), client, cache=False)
-    try:
+    with pytest.raises(ValidationError):
         await llm.structured("judge", "fake", "sys", "user", FitAssessment)
-        raise AssertionError("expected ValidationError")
-    except Exception:
-        pass
     assert client.messages.calls == 1  # no second attempt when stop_reason is max_tokens
 
 

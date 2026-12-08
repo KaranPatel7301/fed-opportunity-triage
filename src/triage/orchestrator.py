@@ -224,7 +224,8 @@ def _fallback_note(exc: BaseException) -> str:
     if isinstance(exc, TimeoutError):  # asyncio.TimeoutError is an alias of TimeoutError on 3.11+
         return f"Model step timed out after {STAGE_DEADLINE_S}s; used the deterministic fallback."
     if isinstance(exc, ValidationError):
-        return (f"Claude's output didn't match the schema ({exc.error_count()} errors); "
+        n = exc.error_count()
+        return (f"Claude's output didn't match the schema ({n} error{'s' if n != 1 else ''}); "
                 "used the deterministic fallback.")
     return f"Model step failed; used the deterministic fallback. {redact(str(exc))[:160]}"
 
