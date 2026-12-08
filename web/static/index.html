@@ -367,7 +367,7 @@ function summarize(r) {
   const linked = l => (l.citations || []).length ? l.citations.map(citeBtn).join("")
     : l.requirement_ids && l.requirement_ids.length ? reqCites(l.requirement_ids)
     : PATTERNS[l.dimension] ? r.requirements.requirements.filter(x => PATTERNS[l.dimension].test(x.text)).slice(0, 2).map(x => citeBtn(x.citations[0])).join("") : "";
-  const pts = l => l.known === false ? "unknown" : `${l.score}/${l.max_score}`;
+  const pts = l => l.known === false ? (l.upper == null ? "unknown" : `${l.score} to ${l.upper}/${l.max_score}`) : `${l.score}/${l.max_score}`;
   const line = (label, l) => `<b>${label}</b>: ${esc(human(l.dimension))} ${pts(l)} <span class="vs" title="${esc(l.reasoning)}">· ${esc(short(l.reasoning))}</span>${linked(l)}`;
   const tech = d.lines.find(l => l.dimension === "technical_match");
   const gap = [...d.lines].filter(l => l.known !== false).sort((a, b) => a.score / a.max_score - b.score / b.max_score)[0];
@@ -405,15 +405,15 @@ function showBrief({ result: r, error }, o) {
   const awardChip = id => `<sup class="c a" data-tip="${esc("USAspending award " + id)}">${esc(id.replace(/^DEMO-/, ""))}</sup>`;
   const lineEvidence = l => (l.requirement_ids || []).map(reqChip).join("") + (l.profile_ids || []).map(profChip).join("")
     + (l.award_ids || []).map(awardChip).join("") + (l.citations || []).map(citeBtn).join("");
-  const lineRows = d.lines.map(l => `<tr><td>${esc(human(l.dimension))}</td><td class="num">${l.known === false ? `unknown (0 to ${l.max_score})` : `${l.score} / ${l.max_score}`}</td><td>${byPill(l.decided_by)}</td><td class="why">${esc(l.reasoning)}${lineEvidence(l)}</td></tr>`).join("");
+  const lineRows = d.lines.map(l => `<tr><td>${esc(human(l.dimension))}</td><td class="num">${l.known === false ? (l.upper == null ? `unknown (0 to ${l.max_score})` : `${l.score} to ${l.upper} / ${l.max_score}`) : `${l.score} / ${l.max_score}`}</td><td>${byPill(l.decided_by)}</td><td class="why">${esc(l.reasoning)}${lineEvidence(l)}</td></tr>`).join("");
   const COV = {covered: "covered", partial: "partial", not_covered: "not covered", same_work: "same work", related: "related", unrelated: "unrelated"};
   const fitRows = r.fit ? [
     ...r.fit.coverage.map(c => `<tr><td>${reqChip(c.requirement_id)} ${esc((reqById[c.requirement_id] || {}).text || "")}</td><td><span class="lab ${c.coverage === "covered" ? "same_work" : c.coverage === "partial" ? "adjacent" : "unknown"}">${COV[c.coverage]}</span></td><td>${c.capability_id ? profChip(c.capability_id) + " " + esc(refs[c.capability_id] || "") : ""}</td><td class="why">${esc(c.reason)}</td></tr>`),
     ...r.fit.references.map(x => `<tr><td>${profChip(x.reference_id)} ${esc(refs[x.reference_id] || "")}</td><td><span class="lab ${x.relevance === "same_work" ? "same_work" : x.relevance === "related" ? "adjacent" : "unknown"}">${COV[x.relevance]}</span></td><td>${(x.requirement_ids || []).map(reqChip).join("")}</td><td class="why">${esc(x.reason)}</td></tr>`),
   ].join("") : "";
   const missingRows = d.missing.map(m => `<tr><td>${esc(human(m))}</td><td class="num">not scored</td><td>${byPill("model")}</td><td class="why">Not enough to judge</td></tr>`).join("");
-  const LBL = {same_work: "same work", adjacent: "adjacent", unknown: "unreviewed lead"};
-  const awardRows = [...r.intel.incumbents, ...(r.intel.adjacent || []), ...(r.intel.leads || [])].flatMap(i =>
+  const LBL = {same_work: "same work", adjacent: "adjacent", unknown: "unclassified"};
+  const awardRows = [...r.intel.incumbents, ...(r.intel.adjacent || []), ...(r.intel.unclassified || [])].flatMap(i =>
     i.awards.map(a => `<tr><td>${esc(i.name)}</td><td><span class="lab ${esc(a.label || "same_work")}">${esc(LBL[a.label] || "same work")}</span></td><td>${esc(a.award_id)}</td><td class="num">${a.amount_usd == null ? "n/a" : money(a.amount_usd)}</td><td class="why">${esc(a.reason || i.relevance || "")}</td></tr>`)).join("");
   const sample = r.intel.price_sample || [];
   const priceLine = sample.length
@@ -423,7 +423,8 @@ function showBrief({ result: r, error }, o) {
   const g = r.narrative_grounding, a = r.audit;
   const notes = [
     a.cache_hits.length ? `<div class="note replay">Replayed saved Claude outputs for identical inputs. No API calls. Tick “Fresh run” to call Claude live.</div>` : "",
-    (r.schema_version || 1) < 2 ? `<div class="note">Legacy result (schema ${r.schema_version || 1}): judgment scores were picked by the model and clearance, hosting and price evidence was not stored.</div>` : "",
+    (r.schema_version || 1) < 2 ? `<div class="note">Legacy result (schema ${r.schema_version || 1}): judgment scores were picked by the model and clearance, hosting and price evidence was not stored.</div>`
+      : r.schema_version < 3 ? `<div class="note">Legacy result (schema 2): awards Claude left unclassified were not carried into the competition and value scores.</div>` : "",
     r.degraded.length ? `<div class="note bad">Fallback used for: ${esc(r.degraded.join(", "))}. Those parts come from deterministic code; see the breaks below.</div>` : "",
   ].join("");
 
@@ -455,7 +456,7 @@ function showBrief({ result: r, error }, o) {
     <h3>Gaps</h3>${claims(n.fit)}
     <h3>Competition</h3>
     ${awardRows ? `<table><tr><th>Recipient (from USAspending)</th><th>Label</th><th>Award</th><th>Amount</th><th>Why</th></tr>${awardRows}</table>` : '<span class="empty">No related awards found.</span>'}
-      <div class="why" style="font-size:12px;margin-top:6px">${priceLine} · ${r.intel.awards_seen} award row${r.intel.awards_seen === 1 ? "" : "s"} seen · confidence ${esc(r.intel.confidence)}</div>
+      <div class="why" style="font-size:12px;margin-top:6px">${priceLine} · ${r.intel.awards_seen} award row${r.intel.awards_seen === 1 ? "" : "s"} seen${(r.intel.unrelated || []).length ? ` · ${r.intel.unrelated.reduce((n, i) => n + i.awards.length, 0)} classified unrelated` : ""}${(r.intel.unclassified || []).length ? ` · ${r.intel.unclassified.reduce((n, i) => n + i.awards.length, 0)} unclassified` : ""} · confidence ${esc(r.intel.confidence)}</div>
 
     <div class="cols">
       <div><h3>Next steps</h3><ul class="claims">${n.next_steps.map(s => `<li>${esc(s)}</li>`).join("")}</ul></div>

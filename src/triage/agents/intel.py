@@ -24,13 +24,16 @@ results of a baseline USAspending search. Label the award rows so code can find 
 estimate the contract value.
 
 How to work:
-- Label every award that could matter, using only what its row says:
+- Label EVERY award row you see (baseline and your own searches), using only what its row says:
   same_work  = the award description is substantially the work this notice asks for
   adjacent   = related work (same agency or same technology) but a different scope
   unrelated  = different work
   unknown    = the row does not say enough to tell
 - Be strict with same_work. Only same_work awards are used to estimate the price, so a large
   award for different work labeled same_work would distort the estimate.
+- Unrelated is a real answer; use it. Code reconciles your labels against every row retrieved:
+  a row you skip, or label unknown, stays unclassified and widens the score range, so skip
+  nothing and use unknown only when the row truly doesn't say.
 - One sentence of reason per label, pointing at words in the award description.
 - If the baseline already answers the question, submit without searching. Otherwise you may run
   at most {MAX_EXTRA_SEARCHES} more searches; keywords is a list of short phrases.

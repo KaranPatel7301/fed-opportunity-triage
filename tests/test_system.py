@@ -104,11 +104,14 @@ def test_same_work_award_without_amount_is_not_priced():
     assert {b.field for b in breaks} == {"price_sample"}
 
 
-def test_intel_outage_shows_leads_but_value_stays_unknown():
+def test_intel_outage_keeps_every_award_unclassified():
     rows = {"A1": _row("A1", "Acme", 900), "A2": _row("A2", "Beta", 100)}
-    v, _ = rules.verify_intel(rules.fallback_intel(rows), rows)
-    assert [l.name for l in v.leads] == ["Acme", "Beta"] and v.incumbents == [] and v.price_sample == []
+    v, breaks = rules.verify_intel(rules.fallback_intel(rows), rows)
+    assert [u.name for u in v.unclassified] == ["Acme", "Beta"] and v.incumbents == [] and v.price_sample == []
     assert v.confidence == "low" and rules.scale_score(v, rules.load_profile()).known is False
+    line = rules.competitive_line(v.model_copy(update={"searches_ok": 1}))
+    assert (line.known, line.score, line.upper) == (False, 3, 10)   # two possible competitors: 3 to 10
+    assert any(b.field == "award labels" and b.resolution == "needs_review" for b in breaks)
 
 
 async def test_search_budget_counts_actual_tool_calls():
@@ -258,7 +261,7 @@ async def test_every_model_step_failing_still_produces_a_safe_brief():
     lines = {l.dimension: l for l in r.decision.lines}
     assert lines["compliance_readiness"].score == 0      # not scored when documents weren't read
     assert {g.gate: g.status for g in r.decision.gates}["clearance"] == "unknown"
-    assert r.intel.leads and not r.intel.incumbents and r.intel.confidence == "low"  # unreviewed leads only
+    assert r.intel.unclassified and not r.intel.incumbents and r.intel.confidence == "low"  # nothing classified
     assert r.intel.price_sample == []                       # value stays unknown after an intel outage
     assert r.narrative_grounding.ok                        # template brief is grounded by construction
     assert all(b.resolution == "needs_review" for b in r.breaks if b.field == "model_step")
@@ -674,19 +677,25 @@ def test_past_performance_weights_window_and_cap():
     assert rules.past_performance_line(related, profile, three, today).score == 13  # 25 x 1.0 x 0.5 = 12.5
 
 
-def test_competitive_points_from_award_labels():
+def _intel_groups(n_same, n_adj, n_unclassified=0, seen=None, ok=1, failed=0):
     from triage.schemas import VerifiedIncumbent, VerifiedIntel
 
-    def intel(n_same, n_adj):
-        inc = lambda i, l: VerifiedIncumbent(name=f"{l}{i}", awards=[], total_usd=0, relevance="", label=l)  # noqa: E731
-        return VerifiedIntel(incumbents=[inc(i, "same_work") for i in range(n_same)],
-                             adjacent=[inc(i, "adjacent") for i in range(n_adj)], comparable_low_usd=None,
-                             comparable_median_usd=None, comparable_high_usd=None, awards_seen=0,
-                             confidence="moderate", notes="")
+    inc = lambda i, l: VerifiedIncumbent(name=f"{l}{i}", awards=[], total_usd=0, relevance="", label=l)  # noqa: E731
+    total = n_same + n_adj + n_unclassified
+    return VerifiedIntel(incumbents=[inc(i, "same_work") for i in range(n_same)],
+                         adjacent=[inc(i, "adjacent") for i in range(n_adj)],
+                         unclassified=[inc(i, "unknown") for i in range(n_unclassified)],
+                         comparable_low_usd=None, comparable_median_usd=None, comparable_high_usd=None,
+                         awards_seen=total if seen is None else seen, searches_ok=ok, searches_failed=failed,
+                         confidence="moderate", notes="")
 
-    assert [rules.competitive_line(intel(s, a), True).score for s, a in ((0, 0), (0, 2), (1, 0), (1, 3), (2, 0))] \
-        == [10, 7, 5, 5, 3]
-    assert rules.competitive_line(intel(0, 0), False).known is False  # outage: unknown, not "no competition"
+
+def test_competitive_points_from_award_labels():
+    pts = [rules.competitive_line(_intel_groups(s, a)).score for s, a in ((0, 0), (0, 2), (1, 0), (1, 3), (2, 0))]
+    assert pts == [10, 7, 5, 5, 3]
+    assert rules.competitive_line(_intel_groups(0, 0, ok=0, failed=1)).known is False   # failed source
+    line = rules.competitive_line(_intel_groups(1, 0, n_unclassified=2))                  # 1 known + 2 maybe
+    assert (line.known, line.score, line.upper) == (False, 3, 5)
 
 
 def test_band_thresholds_and_unknown_bounds():
@@ -781,7 +790,8 @@ async def test_every_evidence_id_on_a_score_resolves():
         assert all(c.paragraph_id in r.sources for c in line.citations), line.dimension
     lines = {l.dimension: l for l in r.decision.lines}
     assert lines["technical_match"].profile_ids == ["C1", "C2"]
-    assert lines["competitive_position"].award_ids == ["DEMO-36C10X21F0091", "DEMO-36C10X22F0177"]
+    assert lines["competitive_position"].award_ids == ["DEMO-36C10X21F0091", "DEMO-36C10X22F0177",
+                                                        "DEMO-36C10X24F0310"]  # incumbent and adjacent awards
     assert lines["compliance_readiness"].citations[0].paragraph_id == "pws#p8"
     g = r.narrative_grounding
     assert g.facts == g.facts_supported > 0 and g.judgments > 0      # facts and judgments counted apart
@@ -882,3 +892,59 @@ def test_clause_check_keeps_real_fixture_clauses():
     assert clause_support("personnel_clearance_level", "top_secret", "TOP SECRET", sow3) == "wrong_subject"
     assert clause_support("personnel_clearance_level", "none", "No facility clearance is required.",
                           pws8) == "wrong_subject"
+
+
+# ---------- regression: a retrieved award Claude didn't classify is not "no competition" ----------
+def test_single_award_omitted_or_unknown_is_not_a_perfect_competition_score():
+    rows = {"A1": _row("A1", "Acme Federal", 5_000_000)}
+    for cands in ([], [("A1", "unknown")]):                       # Claude omits it, or labels it unknown
+        v, breaks = rules.verify_intel(_intel(*cands), rows)
+        v = v.model_copy(update={"searches_ok": 1})
+        assert [a.award_id for u in v.unclassified for a in u.awards] == ["A1"]   # kept visible
+        assert v.unclassified[0].awards[0].omitted is (not cands)
+        line = rules.competitive_line(v)
+        assert (line.known, line.score, line.upper) == (False, 5, 10), cands      # 5 to 10, not a known 10
+        assert "A1" in line.award_ids and "could be competitors" in line.reasoning
+        assert rules.scale_score(v, rules.load_profile()).known is False          # value unknown
+        assert bool(breaks) is (not cands)                                         # omission is logged
+
+
+def test_empty_search_is_distinct_from_unclassified_awards():
+    empty = rules.competitive_line(_intel_groups(0, 0, seen=0))
+    assert (empty.known, empty.score) == (True, 10) and "no awards" in empty.reasoning
+    unrelated_only = rules.competitive_line(_intel_groups(0, 0, seen=4))            # 4 rows, all unrelated
+    assert (unrelated_only.known, unrelated_only.score) == (True, 10) and "among those classified" in unrelated_only.reasoning
+    unclassified = rules.competitive_line(_intel_groups(0, 0, n_unclassified=1))
+    assert (unclassified.known, unclassified.score, unclassified.upper) == (False, 5, 10)
+
+
+def test_every_retrieved_award_lands_in_exactly_one_group():
+    rows = {f"A{i}": _row(f"A{i}", f"R{i % 3}", 100 * i) for i in range(1, 8)}
+    v, _ = rules.verify_intel(_intel(("A1", "same_work"), ("A2", "adjacent"), ("A3", "unrelated"), ("A4", "unknown"),
+                                     ("A1", "adjacent"), ("FAKE", "same_work")), rows)
+    groups = [v.incumbents, v.adjacent, v.unrelated, v.unclassified]
+    ids = [a.award_id for g in groups for i in g for a in i.awards]
+    assert sorted(ids) == sorted(rows) and len(ids) == len(set(ids))   # A5-A7 omitted -> unclassified
+
+
+def test_unclassified_amounts_widen_the_value_score():
+    rows = {"S": _row("S", "Northwind", 18_400_000), "U": _row("U", "Other", 3_100_000)}
+    v, _ = rules.verify_intel(_intel(("S", "same_work")), rows)          # U retrieved but never labeled
+    line = rules.scale_score(v, rules.load_profile())
+    assert (line.known, line.score, line.upper) == (False, 5, 10)        # 18.4M alone: 5; with 3.1M: median 10.75M
+
+
+async def test_skipped_incumbent_awards_send_the_decision_to_review(monkeypatch):
+    # Claude labels only the adjacent pilot and skips both Northwind awards
+    monkeypatch.setattr(fake_llm, "INTEL", fake_llm.INTEL | {"candidates": [
+        {"award_id": "DEMO-36C10X24F0310", "label": "adjacent", "reason": "GenAI pilot."}]})
+    trace = Trace("skip")
+    async with orchestrator.connect(in_process=True) as client:
+        r = await orchestrator.triage_one("DEMO-0001", client, trace, fake_llm_for(trace), as_of=date(2026, 12, 8))
+    assert {a.award_id for u in r.intel.unclassified for a in u.awards} == {"DEMO-36C10X21F0091", "DEMO-36C10X22F0177"}
+    lines = {l.dimension: l for l in r.decision.lines}
+    assert (lines["competitive_position"].score, lines["competitive_position"].upper) == (5, 7)
+    assert lines["scale_and_value"].known is False and r.intel.price_sample == []
+    assert (r.decision.total, r.decision.total_max, r.decision.recommendation) == (68, 80, "needs_review")
+    assert any(b.field == "award labels" for b in r.breaks)
+    assert "could be competitors" in orchestrator.render_markdown(r)

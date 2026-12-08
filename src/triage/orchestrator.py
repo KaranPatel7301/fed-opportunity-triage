@@ -106,7 +106,16 @@ async def connect(in_process: bool = False) -> AsyncIterator[Client]:
         yield client
 
 
-SCHEMA_VERSION = 2  # 1: model picked scores, no field evidence; 2: labels -> code points, evidence bound
+SCHEMA_VERSION = 3
+# 1: model picked scores, no clause or price evidence stored
+# 2: labels -> code points, evidence bound, but awards Claude didn't classify were dropped from scoring
+# 3: every retrieved award is classified or kept as unclassified, and carried into the score range
+LEGACY_NOTE = {
+    1: "saved before evidence binding. Judgment scores were picked by the model, incumbents were "
+       "model-reported, and clearance, hosting and price evidence was not stored.",
+    2: "saved before award reconciliation. Retrieved awards that Claude left unclassified were not "
+       "carried into the competition and value scores, which can overstate both.",
+}
 
 
 class RunResult(BaseModel):
@@ -277,8 +286,7 @@ async def triage_one(
     if fit is not None:
         fit, fit_breaks = rules.check_fit(fit, req, profile)
         breaks += fit_breaks
-    fit_lines = rules.fit_lines(fit, req, profile, verified, "enrich" not in degraded, paragraphs,
-                                as_of or date.today())
+    fit_lines = rules.fit_lines(fit, req, profile, verified, paragraphs, as_of or date.today())
     decision = rules.decide(gate_results, code_lines + fit_lines,
                             fit.gaps if fit else [], fit.teaming_suggestions if fit else [])
     span = (f"{decision.total}" if decision.total_max == decision.total
@@ -397,15 +405,22 @@ def _line_refs(l) -> str:
     return f" _[{', '.join(dict.fromkeys(ids))}]_" if ids else ""
 
 
+def _points(l) -> str:
+    if l.known:
+        return f"{l.score}/{l.max_score}"
+    if l.upper is None:
+        return f"unknown (0 to {l.max_score})"
+    return f"{l.score} to {l.upper} of {l.max_score}"
+
+
 def _clause(c) -> str:
     return f' ([{c.paragraph_id}] "{c.quote}")' if c else ""
 
 
 def render_markdown(r: RunResult) -> str:
     d, n, f = r.decision, r.narrative, r.facts
-    legacy = ([f"> Legacy result (schema {r.schema_version}): saved before evidence binding. Judgment scores "
-               "were picked by the model, incumbents were model-reported, and clearance, hosting and price "
-               "evidence was not stored.", ""] if r.legacy else [])
+    legacy = ([f"> Legacy result (schema {r.schema_version}): {LEGACY_NOTE[r.schema_version]}", ""]
+              if r.legacy else [])
     L = legacy + [
         f"# {f.title}",
         f"`{f.notice_id}` · {f.agency_toptier} · NAICS {f.naics} · due {f.response_deadline} "
@@ -422,7 +437,7 @@ def render_markdown(r: RunResult) -> str:
     ]
     L += [f"| Gate: {g.gate} | {g.status} | code | {g.reasoning} |" for g in d.gates]
     L += [f"| {l.dimension.replace('_', ' ')} | "
-          f"{f'{l.score}/{l.max_score}' if getattr(l, 'known', True) else f'unknown (0 to {l.max_score})'} | "
+          f"{_points(l)} | "
           f"{l.decided_by.replace('model_labels', 'model labels, code points')} | {l.reasoning}{_line_refs(l)} |"
           for l in d.lines]
     hi = getattr(d, "total_max", None)
@@ -451,8 +466,8 @@ def render_markdown(r: RunResult) -> str:
         L.append(f"## {title}")
         L += [f"- {'' if c.kind == 'fact' else '_(judgment)_ '}{c.text}{_refs(c)}" for c in sec]
         L.append("")
-    groups = [("Same work", r.intel.incumbents), ("Adjacent (not priced)", getattr(r.intel, "adjacent", [])),
-              ("Unreviewed lead", getattr(r.intel, "leads", []))]
+    groups = [("Same work", r.intel.incumbents), ("Adjacent (not priced)", r.intel.adjacent),
+              ("Unclassified", r.intel.unclassified), ("Unrelated", r.intel.unrelated)]
     if any(g for _, g in groups):
         L += ["| Recipient | Label | Award | Amount | Why |", "|---|---|---|---|---|"]
         L += [f"| {i.name} | {label} | {a.award_id} | "
@@ -470,12 +485,12 @@ def render_markdown(r: RunResult) -> str:
     L += ["## Next steps"] + [f"- {s}" for s in n.next_steps] + [""]
     L += ["## Open questions"] + [f"- {q}" for q in n.open_questions] + [""]
     g, a = r.narrative_grounding, r.audit
-    counts = (f"Facts {g.facts_supported}/{g.facts} verified · {g.judgments} judgments" if not r.legacy
+    counts = (f"Facts {g.facts_supported}/{g.facts} verified · {g.judgments} judgments" if r.schema_version >= 2
               else f"Grounding {g.passed}/{g.checked}")
     L.append(f"---\nRun {r.run_id} · {counts} · {len(g.removed_claims)} removed · "
              f"fallbacks: {', '.join(r.degraded) or 'none'} · "
              f"{a.decided_by_code} decisions by code, {a.decided_by_model} "
-             f"{'by model' if r.legacy else 'labels by model'} · input {a.input_hash} · "
+             f"{'by model' if r.schema_version < 2 else 'labels by model'} · input {a.input_hash} · "
              f"prompts {a.prompt_version} · {r.elapsed_s}s")
     return "\n".join(L)
 

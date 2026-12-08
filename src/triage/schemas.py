@@ -199,6 +199,7 @@ class VerifiedAward(BaseModel):
     description: str | None
     label: AwardLabel = "unknown"
     reason: str = ""
+    omitted: bool = False  # retrieved, but the intel step returned no label for it
 
 
 class VerifiedIncumbent(BaseModel):
@@ -216,9 +217,12 @@ class PricePoint(BaseModel):
 
 
 class VerifiedIntel(BaseModel):
+    # every retrieved award id lands in exactly one of these four groups, by recipient
     incumbents: list[VerifiedIncumbent]  # recipients of same-work awards
-    adjacent: list[VerifiedIncumbent] = Field(default_factory=list)  # recipients of adjacent awards only
-    leads: list[VerifiedIncumbent] = Field(default_factory=list)  # unreviewed (intel step failed): display only
+    adjacent: list[VerifiedIncumbent] = Field(default_factory=list)  # adjacent work: shown, never priced
+    unrelated: list[VerifiedIncumbent] = Field(default_factory=list)
+    unclassified: list[VerifiedIncumbent] = Field(default_factory=list)  # labeled unknown or never labeled:
+    # could be competitors, so competition and value are scored as a range until someone classifies them
     price_sample: list[PricePoint] = Field(default_factory=list)  # exactly the rows behind the estimate
     comparable_low_usd: float | None
     comparable_median_usd: float | None
@@ -253,7 +257,8 @@ class ScoreLine(BaseModel):
     citations: list[Citation] = Field(default_factory=list)  # source clauses behind a code-decided line
     award_ids: list[str] = Field(default_factory=list)  # USAspending awards behind the line
     profile_ids: list[str] = Field(default_factory=list)  # capability / past performance ids behind the line
-    known: bool = True  # False: the data was missing; score is 0 and the decision uses bounds
+    known: bool = True  # False: score is a lower bound and upper the upper bound; the decision uses both
+    upper: int | None = None  # upper bound when not known (None: max_score)
 
 
 class Decision(BaseModel):

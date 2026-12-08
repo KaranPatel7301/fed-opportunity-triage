@@ -252,6 +252,8 @@ def verify_intel(intel: CompetitiveIntel, rows: dict[str, dict[str, Any]]) -> tu
     """Check every labeled award against the rows USAspending returned, then build everything in code.
 
     - unknown or repeated award IDs are dropped (logged)
+    - every retrieved row ends up in exactly one group: same work, adjacent, unrelated, or
+      unclassified (labeled unknown, or never labeled: those are logged for review)
     - incumbents = recipients of same_work awards, grouped by the row's recipient name
     - price sample = unique same_work rows with a usable amount; nothing else is priced
     - an empty price sample stays empty: the value is unknown, not estimated
@@ -275,6 +277,22 @@ def verify_intel(intel: CompetitiveIntel, rows: dict[str, dict[str, Any]]) -> tu
             start=row.get("Start Date"), end=row.get("End Date"), description=row.get("Description"),
             label=c.label, reason=c.reason))
 
+    # reconcile: every row USAspending returned must be accounted for; unlabeled rows stay visible
+    labeled = {a.award_id for a in verified}
+    omitted = [aid for aid in rows if aid not in labeled]
+    for aid in omitted:
+        row = rows[aid]
+        verified.append(VerifiedAward(
+            award_id=aid, recipient=row.get("Recipient Name") or "", amount_usd=_amount(row),
+            start=row.get("Start Date"), end=row.get("End Date"), description=row.get("Description"),
+            label="unknown", reason="Retrieved, but the intel step did not classify it.", omitted=True))
+    if omitted:
+        breaks.append(Break(stage="enrich", field="award labels", system_of_record=f"{len(rows)} retrieved",
+                            found=f"{len(omitted)} not classified: {', '.join(omitted[:5])}"
+                                  + (" ..." if len(omitted) > 5 else ""),
+                            resolution="needs_review", note="Kept visible as unclassified; competition and value "
+                            "are scored as a range until they are classified."))
+
     same = [a for a in verified if a.label == "same_work"]
     for a in same:
         if a.amount_usd is None:
@@ -286,7 +304,8 @@ def verify_intel(intel: CompetitiveIntel, rows: dict[str, dict[str, Any]]) -> tu
     return VerifiedIntel(
         incumbents=_group(same, "same_work"),
         adjacent=_group([a for a in verified if a.label == "adjacent"], "adjacent"),
-        leads=_group([a for a in verified if a.label == "unknown"], "unknown"),
+        unrelated=_group([a for a in verified if a.label == "unrelated"], "unrelated"),
+        unclassified=_group([a for a in verified if a.label == "unknown"], "unknown"),
         price_sample=sample,
         comparable_low_usd=amounts[0] if amounts else None,
         comparable_median_usd=statistics.median(amounts) if amounts else None,
@@ -391,19 +410,38 @@ def not_scored(dimension: str, why: str) -> ScoreLine:
                      known=False)
 
 
+def _scale_points(est: float, cap: float) -> tuple[int, str]:
+    if est <= cap:
+        return 10, "within"
+    if est <= cap * 1.5:
+        return 5, "above"
+    return 0, "far above"
+
+
 def scale_score(intel: VerifiedIntel, profile: dict[str, Any]) -> ScoreLine:
+    """Median of the price sample against the comfort limit: within 10, up to 1.5x 5, beyond 0.
+    Unclassified awards with amounts might be same work, so the median is recomputed with the
+    lowest and highest of them added; if the points differ, the line is a range."""
     cap = float(profile.get("max_comfortable_contract_value_usd", 0))
     est = intel.comparable_median_usd
     if est is None:
         return ScoreLine(dimension="scale_and_value", score=0, max_score=10, decided_by="code", known=False,
                          reasoning="Value unknown: no same-work award with a usable amount was found.")
-    elif est <= cap:
-        score, why = 10, f"Median comparable award ${est:,.0f} is within the ${cap:,.0f} comfort limit."
-    elif est <= cap * 1.5:
-        score, why = 5, f"Median comparable award ${est:,.0f} is above the ${cap:,.0f} comfort limit."
-    else:
-        score, why = 0, f"Median comparable award ${est:,.0f} is far above the ${cap:,.0f} comfort limit."
-    return ScoreLine(dimension="scale_and_value", score=score, max_score=10, decided_by="code", reasoning=why)
+    sample = sorted(p.amount_usd for p in intel.price_sample)
+    maybe = sorted(a.amount_usd for i in intel.unclassified for a in i.awards if a.amount_usd)
+    medians = [statistics.median(sample + maybe[:j]) for j in range(len(maybe) + 1)]
+    medians += [statistics.median(sample + maybe[len(maybe) - j:]) for j in range(1, len(maybe) + 1)]
+    pts = sorted({_scale_points(m, cap)[0] for m in medians})
+    score, where = _scale_points(est, cap)
+    why = f"Median same-work award ${est:,.0f} is {where} the ${cap:,.0f} comfort limit."
+    ids = [p.award_id for p in intel.price_sample]
+    if len(pts) > 1:
+        return ScoreLine(dimension="scale_and_value", score=pts[0], upper=pts[-1], max_score=10, decided_by="code",
+                         known=False, award_ids=ids,
+                         reasoning=f"{why} {len(maybe)} unclassified award(s) with amounts could move the median: "
+                                   f"{pts[0]} to {pts[-1]}.")
+    return ScoreLine(dimension="scale_and_value", score=score, max_score=10, decided_by="code", reasoning=why,
+                     award_ids=ids)
 
 
 # ---------------------------------------------------------------- fit: model labels in, points out
@@ -556,30 +594,43 @@ def past_performance_line(fit: FitAssessment | None, profile: dict[str, Any], pa
         citations=[cite] if cite else [])
 
 
-def competitive_line(intel: VerifiedIntel, reviewed: bool) -> ScoreLine:
+def _competition_points(same: int, adjacent: int) -> int:
+    return 10 if same == 0 and adjacent == 0 else 7 if same == 0 else 5 if same == 1 else 3
+
+
+def competitive_line(intel: VerifiedIntel) -> ScoreLine:
     """From the verified award labels: no same-work or adjacent holders 10, adjacent only 7,
-    one same-work incumbent 5, two or more 3. Unknown if the awards were never reviewed, or if
-    every award search failed (a failed search says nothing about competition)."""
+    one same-work incumbent 5, two or more 3. Unclassified awards might be same work by new
+    recipients, so the line runs from that worst case to the case where they are unrelated.
+    Unknown when every award search failed: a failed search says nothing about competition."""
     if intel.searches_failed and not intel.searches_ok:
         return _unknown("competitive_position", "Not scored: the award search failed (USAspending unavailable).")
-    if not reviewed:
-        return _unknown("competitive_position", "Not scored: awards were not reviewed (intel step unavailable).")
-    n, adj = len(intel.incumbents), len(intel.adjacent)
-    pts = 10 if n == 0 and adj == 0 else 7 if n == 0 else 5 if n == 1 else 3
-    who = ", ".join(i.name for i in intel.incumbents[:3]) or ", ".join(i.name for i in intel.adjacent[:3])
-    what = (f"{n} same-work incumbent{'s' if n != 1 else ''}" if n else
-            f"adjacent work only ({adj})" if adj else "no same-work or adjacent awards found")
-    return ScoreLine(
-        dimension="competitive_position", score=pts, max_score=10, decided_by="model_labels",
-        reasoning=f"{what}{f' ({who})' if who else ''}: {pts}.",
-        award_ids=[a.award_id for i in (intel.incumbents or intel.adjacent) for a in i.awards])
+    same = {i.name for i in intel.incumbents}
+    maybe = {i.name for i in intel.unclassified} - same
+    hi = _competition_points(len(same), len(intel.adjacent))
+    lo = _competition_points(len(same) + len(maybe), len(intel.adjacent))
+    if intel.awards_seen == 0:
+        what = "award search answered with no awards"
+    elif same:
+        what = f"{len(same)} same-work incumbent{'s' if len(same) != 1 else ''} ({', '.join(sorted(same)[:3])})"
+    elif intel.adjacent:
+        what = f"adjacent work only ({', '.join(i.name for i in intel.adjacent[:3])})"
+    else:
+        what = "no same-work or adjacent awards among those classified"
+    ids = [a.award_id for g in (intel.incumbents, intel.adjacent, intel.unclassified) for i in g for a in i.awards]
+    if lo != hi:
+        return ScoreLine(dimension="competitive_position", score=lo, upper=hi, max_score=10, known=False,
+                         decided_by="model_labels", award_ids=ids,
+                         reasoning=f"{what}; {len(maybe)} more recipient(s) with unclassified awards "
+                                   f"({', '.join(sorted(maybe)[:3])}) could be competitors: {lo} to {hi}.")
+    return ScoreLine(dimension="competitive_position", score=hi, max_score=10, decided_by="model_labels",
+                     reasoning=f"{what}: {hi}.", award_ids=ids)
 
 
 def fit_lines(fit: FitAssessment | None, req: RequirementsExtraction, profile: dict[str, Any],
-              intel: VerifiedIntel, intel_reviewed: bool, paragraphs: dict[str, str],
-              today: date) -> list[ScoreLine]:
+              intel: VerifiedIntel, paragraphs: dict[str, str], today: date) -> list[ScoreLine]:
     return [technical_line(fit, req), past_performance_line(fit, profile, paragraphs, today),
-            competitive_line(intel, intel_reviewed)]
+            competitive_line(intel)]
 
 
 MODEL_DIMS = ("technical_match", "past_performance", "competitive_position")
@@ -594,8 +645,8 @@ def decide(gate_results: list[GateResult], lines: list[ScoreLine], gaps: list[st
            teaming: list[str] | None = None) -> Decision:
     """Total and recommendation, in code. Missing-data policy (bounds):
 
-    - total     = known points, unknown inputs counted as 0
-    - total_max = known points, unknown inputs at full marks
+    - total     = every line at its lower bound (an unknown line counts 0)
+    - total_max = every line at its upper bound (an unknown line at full marks)
     - a failed mandatory gate always means no_bid (total capped at 20)
     - otherwise, if both bounds land in the same band, that band is the outcome
     - if the bounds straddle a threshold, or a mandatory gate is unresolved while a bid is still
@@ -603,8 +654,9 @@ def decide(gate_results: list[GateResult], lines: list[ScoreLine], gaps: list[st
     """
     present = {l.dimension for l in lines}
     missing = [d for d in MODEL_DIMS if d not in present]
-    lo = sum(l.score for l in lines if l.known)
-    hi = lo + sum(l.max_score for l in lines if not l.known) + sum(MAX[d] for d in missing)
+    lo = sum(l.score for l in lines)  # an unknown line's score is its lower bound (0 when nothing is known)
+    hi = sum(l.score if l.known else (l.upper if l.upper is not None else l.max_score) for l in lines)
+    hi += sum(MAX[d] for d in missing)
     failed = [g for g in gate_results if g.status == "fail"]
     unresolved = [g for g in gate_results if g.status == "unknown"]
     open_items: list[str] = []
@@ -639,15 +691,11 @@ def empty_extraction() -> RequirementsExtraction:
 
 
 def fallback_intel(rows: dict[str, dict[str, Any]]) -> CompetitiveIntel:
-    """Intel agent failed: show the largest baseline awards as unreviewed leads. Every label is
-    'unknown', so none of them can become an incumbent or enter the price sample."""
-    top = sorted(rows, key=lambda aid: _amount(rows[aid]) or 0, reverse=True)[:5]
+    """Intel agent failed: classify nothing. verify_intel keeps every retrieved award visible as
+    unclassified, so none becomes an incumbent or a price, and the scores carry them as a range."""
     return CompetitiveIntel(
-        candidates=[{"award_id": aid, "label": "unknown",
-                     "reason": "Largest award in the baseline search; not reviewed (intel step unavailable)."}
-                    for aid in top],
-        searches_run=["baseline: agency + NAICS"], confidence="low",
-        notes="Intel agent unavailable; showing unreviewed leads only. Contract value unknown.",
+        candidates=[], searches_run=["baseline: agency + NAICS"], confidence="low",
+        notes="Intel agent unavailable; every retrieved award is unclassified. Contract value unknown.",
     )
 
 
@@ -715,10 +763,12 @@ def build_narrative(
         competition.append(Claim(
             text="Adjacent work (not priced): " + ", ".join(i.name for i in intel.adjacent[:3]) + ".",
             kind="fact", award_ids=[a.award_id for i in intel.adjacent[:3] for a in i.awards]))
-    if intel.leads:
+    if intel.unclassified:
+        n = sum(len(i.awards) for i in intel.unclassified)
         competition.append(Claim(
-            text="Unreviewed leads from the baseline search: " + ", ".join(i.name for i in intel.leads[:3]) + ".",
-            kind="fact", award_ids=[a.award_id for i in intel.leads[:3] for a in i.awards]))
+            text=f"{n} retrieved award(s) not classified, so they could be competitors: "
+                 + ", ".join(i.name for i in intel.unclassified[:3]) + ".",
+            kind="fact", award_ids=[a.award_id for i in intel.unclassified[:3] for a in i.awards]))
 
     steps = [f"Do not pursue: {g.gate} gate fails ({g.reasoning})" for g in failed]
     if not failed:
