@@ -154,7 +154,7 @@ def search_awards(
     keywords = _keyword_list(keywords)
     try:
         return spending.search_awards(keywords, agency, naics, years_back, min(limit, 25), subagency)
-    except QuotaError as exc:
+    except Exception as exc:  # noqa: BLE001 - quota, network, bad response: an error object, never a crash
         return [_err(exc)]
 
 

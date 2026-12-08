@@ -122,6 +122,10 @@ class LLM:
         self.cache = settings.llm_cache if cache is None else cache
         self.cache_hits: list[str] = []
 
+    def fork(self, trace: Trace) -> "LLM":
+        """Same API client and cache settings, separate trace: usage and cache hits are per run."""
+        return LLM(trace, self.client, self.cache, self.cache_dir)
+
     # ---------- replay cache: makes reruns deterministic and free ----------
     def _key(self, *parts: Any) -> str:
         blob = json.dumps([PROMPT_VERSION, *parts], sort_keys=True, default=str)

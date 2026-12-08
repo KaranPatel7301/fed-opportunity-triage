@@ -55,6 +55,9 @@ class GroundingReport(BaseModel):
     passed: int
     issues: list[Issue]
     removed_claims: list[str] = []
+    facts: int = 0  # fact claims in the brief (each must carry a citation or award id)
+    facts_supported: int = 0  # fact claims whose every citation and award id checked out
+    judgments: int = 0  # model or rule judgments, shown labeled as judgments, not counted as facts
 
     @property
     def ok(self) -> bool:
@@ -182,7 +185,7 @@ SECTIONS = ("scope", "fit", "competition")
 
 
 def check_narrative(n: Narrative, paragraphs: dict[str, str], known_award_ids: set[str]) -> GroundingReport:
-    issues, checked = [], 0
+    issues, checked, facts, supported, judgments = [], 0, 0, 0, 0
     for section in SECTIONS:
         for claim in getattr(n, section):
             checked += 1
@@ -191,8 +194,14 @@ def check_narrative(n: Narrative, paragraphs: dict[str, str], known_award_ids: s
             if claim.kind == "fact" and not claim.citations and not claim.award_ids:
                 problems.append("fact claim has no citation or award id")
             issues += [Issue(where=section, claim=claim.text, problem=p) for p in problems]
+            if claim.kind == "fact":
+                facts += 1
+                supported += not problems
+            else:
+                judgments += 1
     failed_claims = {i.claim for i in issues}
-    return GroundingReport(checked=checked, passed=checked - len(failed_claims), issues=issues)
+    return GroundingReport(checked=checked, passed=checked - len(failed_claims), issues=issues,
+                           facts=facts, facts_supported=supported, judgments=judgments)
 
 
 def strip_failed(n: Narrative, report: GroundingReport) -> tuple[Narrative, list[str]]:

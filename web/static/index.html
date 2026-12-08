@@ -74,6 +74,8 @@
   sup.c.a { color:#6d28d9; background:#f5f3ff; }
   .breaks td:first-child { white-space:nowrap; }
   .res { font-size:11px; font-weight:700; padding:1px 6px; border-radius:4px; white-space:nowrap; }
+  .idc { font-size:11px; font-weight:600; padding:0 5px; margin-left:3px; border-radius:4px; background:#eef2ff; color:#3730a3; cursor:help; }
+  .idc.prof { background:#ecfdf5; color:#065f46; }
   .lab { font-size:11px; font-weight:600; padding:1px 6px; border-radius:4px; white-space:nowrap; background:#eef2f7; color:#334155; }
   .lab.same_work { background:#dcfce7; color:#166534; } .lab.unknown { background:#f1f5f9; color:#64748b; }
   .res.removed { background:#fde8e8; color:var(--fail); } .res.auto_corrected { background:#fef3c7; color:#92400e; } .res.needs_review { background:#e0e7ff; color:#3730a3; }
@@ -395,7 +397,20 @@ function showBrief({ result: r, error }, o) {
   const segs = d.lines.map(l => `<span class="${l.decided_by}" style="width:${l.score}%" title="${esc(l.dimension)} ${l.score}/${l.max_score}"></span>`).join("");
   const st = g => g.status === "pass" ? "✓ pass" : g.status === "fail" ? "✗ fail" : "? unknown";
   const gateRows = d.gates.map(g => `<tr><td>Gate: ${esc(g.gate)}</td><td class="st ${g.status}">${st(g)}</td><td>${byPill("code")}</td><td class="why">${esc(g.reasoning)}${gateEvidence(g)}</td></tr>`).join("");
-  const lineRows = d.lines.map(l => `<tr><td>${esc(human(l.dimension))}</td><td class="num">${l.known === false ? `unknown (0 to ${l.max_score})` : `${l.score} / ${l.max_score}`}</td><td>${byPill(l.decided_by)}</td><td class="why">${esc(l.reasoning)}</td></tr>`).join("");
+  const reqById = Object.fromEntries(r.requirements.requirements.map(x => [x.id, x]));
+  const refs = r.profile_refs || {};
+  const reqChip = id => reqById[id] && reqById[id].citations[0]
+    ? `<button class="src" data-pid="${esc(reqById[id].citations[0].paragraph_id)}" data-quote="${esc(reqById[id].citations[0].quote)}" title="${esc(reqById[id].text)}">${esc(id)}</button>` : `<span class="idc">${esc(id)}</span>`;
+  const profChip = id => `<span class="idc prof" title="${esc(refs[id] || "company profile")}">${esc(id)}</span>`;
+  const awardChip = id => `<sup class="c a" data-tip="${esc("USAspending award " + id)}">${esc(id.replace(/^DEMO-/, ""))}</sup>`;
+  const lineEvidence = l => (l.requirement_ids || []).map(reqChip).join("") + (l.profile_ids || []).map(profChip).join("")
+    + (l.award_ids || []).map(awardChip).join("") + (l.citations || []).map(citeBtn).join("");
+  const lineRows = d.lines.map(l => `<tr><td>${esc(human(l.dimension))}</td><td class="num">${l.known === false ? `unknown (0 to ${l.max_score})` : `${l.score} / ${l.max_score}`}</td><td>${byPill(l.decided_by)}</td><td class="why">${esc(l.reasoning)}${lineEvidence(l)}</td></tr>`).join("");
+  const COV = {covered: "covered", partial: "partial", not_covered: "not covered", same_work: "same work", related: "related", unrelated: "unrelated"};
+  const fitRows = r.fit ? [
+    ...r.fit.coverage.map(c => `<tr><td>${reqChip(c.requirement_id)} ${esc((reqById[c.requirement_id] || {}).text || "")}</td><td><span class="lab ${c.coverage === "covered" ? "same_work" : c.coverage === "partial" ? "adjacent" : "unknown"}">${COV[c.coverage]}</span></td><td>${c.capability_id ? profChip(c.capability_id) + " " + esc(refs[c.capability_id] || "") : ""}</td><td class="why">${esc(c.reason)}</td></tr>`),
+    ...r.fit.references.map(x => `<tr><td>${profChip(x.reference_id)} ${esc(refs[x.reference_id] || "")}</td><td><span class="lab ${x.relevance === "same_work" ? "same_work" : x.relevance === "related" ? "adjacent" : "unknown"}">${COV[x.relevance]}</span></td><td>${(x.requirement_ids || []).map(reqChip).join("")}</td><td class="why">${esc(x.reason)}</td></tr>`),
+  ].join("") : "";
   const missingRows = d.missing.map(m => `<tr><td>${esc(human(m))}</td><td class="num">not scored</td><td>${byPill("model")}</td><td class="why">Not enough to judge</td></tr>`).join("");
   const LBL = {same_work: "same work", adjacent: "adjacent", unknown: "unreviewed lead"};
   const awardRows = [...r.intel.incumbents, ...(r.intel.adjacent || []), ...(r.intel.leads || [])].flatMap(i =>
@@ -430,6 +445,9 @@ function showBrief({ result: r, error }, o) {
     <table><tr><th>Check</th><th>Result</th><th>By</th><th>Why</th></tr>${gateRows}${lineRows}${missingRows}
       <tr class="total"><td>Total</td><td class="num">${d.total_max != null && d.total_max !== d.total ? d.total + " to " + d.total_max : d.total} / 100</td><td>${byPill("code")}</td><td class="why">70+ bid · 50 to 69 bid with teaming · any failed gate caps at 20</td></tr></table>
 
+    ${fitRows ? `<h3>Fit labels (Claude labeled, code scored)</h3>
+    <table><tr><th>Requirement or reference</th><th>Label</th><th>Capability / supports</th><th>Why</th></tr>${fitRows}</table>` : ""}
+
     <h3>Breaks caught by code (${r.breaks.length})</h3>
     ${r.breaks.length ? `<table class="breaks"><tr><th>Stage</th><th>Field</th><th>Found</th><th>Resolution</th><th>Note</th></tr>${brk}</table>` : '<span class="empty">None. Every citation, award id and extracted field matched its source.</span>'}
 
@@ -437,14 +455,14 @@ function showBrief({ result: r, error }, o) {
     <h3>Gaps</h3>${claims(n.fit)}
     <h3>Competition</h3>
     ${awardRows ? `<table><tr><th>Recipient (from USAspending)</th><th>Label</th><th>Award</th><th>Amount</th><th>Why</th></tr>${awardRows}</table>` : '<span class="empty">No related awards found.</span>'}
-      <div class="why" style="font-size:12px;margin-top:6px">${priceLine} · ${r.intel.awards_seen} award rows seen · confidence ${esc(r.intel.confidence)}</div>
+      <div class="why" style="font-size:12px;margin-top:6px">${priceLine} · ${r.intel.awards_seen} award row${r.intel.awards_seen === 1 ? "" : "s"} seen · confidence ${esc(r.intel.confidence)}</div>
 
     <div class="cols">
       <div><h3>Next steps</h3><ul class="claims">${n.next_steps.map(s => `<li>${esc(s)}</li>`).join("")}</ul></div>
       <div><h3>Questions for the CO</h3><ul class="claims">${n.open_questions.map(s => `<li>${esc(s)}</li>`).join("")}</ul></div>
     </div>
 
-    <div class="audit">Grounding ${g.passed}/${g.checked} claims verified · ${g.removed_claims.length} removed · brief written by code ·
+    <div class="audit">${g.facts != null && (r.schema_version || 1) >= 2 ? `Facts ${g.facts_supported}/${g.facts} verified against sources · ${g.judgments} judgments shown as judgments` : `Grounding ${g.passed}/${g.checked} claims verified`} · ${g.removed_claims.length} removed · brief written by code · run ${esc(r.run_id)} ·
       ${a.decided_by_code} decisions by code, ${a.decided_by_model} ${(r.schema_version || 1) < 2 ? "by model" : "labels by model"} · input ${esc(a.input_hash)} · prompts ${esc(a.prompt_version)} · ${r.elapsed_s}s</div>`;
 
   document.querySelectorAll("sup.c").forEach(el => {
@@ -455,11 +473,21 @@ function showBrief({ result: r, error }, o) {
 
 /* ---------- source viewer ---------- */
 function highlight(text, quote) {
-  const norm = s => s.replace(/\s+/g, " ");
-  const t = norm(text), q = norm(quote || "").replace(/\.$/, "");
-  const i = q ? t.toLowerCase().indexOf(q.toLowerCase()) : -1;
-  if (i < 0) return esc(t);
-  return esc(t.slice(0, i)) + "<mark>" + esc(t.slice(i, i + q.length)) + "</mark>" + esc(t.slice(i + q.length));
+  // same rule as the code check (grounding.quote_found): words must match in order, case and
+  // punctuation ignored; an ellipsis splits the quote into pieces found one after another
+  const t = text.replace(/\s+/g, " ");
+  const reEsc = w => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pieces = (quote || "").split(/\[\.\.\.\]|\.\.\.|…/).map(p => p.match(/[\p{L}\p{N}_]+/gu) || []).filter(w => w.length);
+  let out = "", pos = 0;
+  for (const words of pieces) {
+    const re = new RegExp(`(?<![\\p{L}\\p{N}_])${words.map(reEsc).join("[^\\p{L}\\p{N}_]+")}(?![\\p{L}\\p{N}_])`, "giu");
+    re.lastIndex = pos;
+    const m = re.exec(t);
+    if (!m) return esc(t);
+    out += esc(t.slice(pos, m.index)) + "<mark>" + esc(m[0]) + "</mark>";
+    pos = m.index + m[0].length;
+  }
+  return pieces.length ? out + esc(t.slice(pos)) : esc(t);
 }
 function showViewer(html) { $("viewer").innerHTML = html; $("viewer").style.display = "block"; $("viewer").querySelector(".vx").onclick = hideViewer; }
 function hideViewer() { $("viewer").style.display = "none"; }

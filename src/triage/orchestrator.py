@@ -22,6 +22,7 @@ import json
 import os
 import re
 import sys
+import uuid
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from pathlib import Path
@@ -124,6 +125,7 @@ class RunResult(BaseModel):
     breaks: list[Break]
     award_ids_seen: list[str] = []  # every award row USAspending returned during this run
     sources: dict[str, str]  # full text of every cited paragraph, so the UI can show the evidence
+    profile_refs: dict[str, str] = {}  # capability and past performance ids -> names, for the evidence
     degraded: list[str]  # model stages that failed and used a deterministic fallback
     audit: Audit
     elapsed_s: float
@@ -137,6 +139,13 @@ class RunResult(BaseModel):
     @property
     def legacy(self) -> bool:
         return self.schema_version < SCHEMA_VERSION
+
+
+def _profile_refs(profile: dict[str, Any]) -> dict[str, str]:
+    caps = {c["id"]: c["name"] for c in profile.get("core_capabilities", []) if "id" in c}
+    refs = {p["id"]: f"{p['client']} ({p.get('role', '?').replace('_', ' ')}, {p.get('years', '?')})"
+            for p in profile.get("past_performance", []) if "id" in p}
+    return caps | refs
 
 
 def load_run(path: str | Path) -> RunResult:
@@ -226,7 +235,8 @@ async def triage_one(
     field_breaks = rules.reconcile(facts, req)
     breaks += cite_breaks + field_breaks
     trace.stage("reconcile", "done", f"{req_report.passed}/{req_report.checked} citations verified, "
-                                     f"{len(cite_breaks) + len(field_breaks)} breaks")
+                                     f"{len(cite_breaks) + len(field_breaks)} "
+                                     f"break{'' if len(cite_breaks) + len(field_breaks) == 1 else 's'}")
 
     # 5 enrich ------------------------------------------------------------
     trace.stage("enrich", "start")
@@ -238,9 +248,13 @@ async def triage_one(
         lambda: rules.fallback_intel(rules.parse_award_rows(tools.history)), breaks, degraded,
     )
     verified, intel_breaks = rules.verify_intel(raw_intel, rules.parse_award_rows(tools.history))
+    ok, failed = rules.award_search_status(tools.history)
+    verified = verified.model_copy(update={"searches_ok": ok, "searches_failed": failed})
     breaks += intel_breaks
-    trace.stage("enrich", "done", f"{verified.awards_seen} awards seen, {len(verified.incumbents)} same-work "
-                                  f"incumbents, {len(verified.price_sample)} priced, {len(intel_breaks)} removed")
+    n_inc = len(verified.incumbents)
+    trace.stage("enrich", "done", f"{verified.awards_seen} awards seen, {n_inc} same-work incumbent"
+                                  f"{'' if n_inc == 1 else 's'}, {len(verified.price_sample)} priced, "
+                                  f"{len(intel_breaks)} removed")
 
     # 6 score -------------------------------------------------------------
     trace.stage("score", "start")
@@ -304,7 +318,7 @@ async def triage_one(
     return RunResult(
         run_id=trace.run_id, facts=facts, opportunity=meta, requirements=req, requirements_grounding=req_report,
         schema_version=SCHEMA_VERSION, intel=verified, fit=fit, decision=decision, narrative=narrative, narrative_grounding=report,
-        breaks=breaks, award_ids_seen=sorted(rules.parse_award_rows(tools.history)), sources=sources, degraded=degraded, audit=audit, elapsed_s=trace.elapsed(), cost=trace.cost(),
+        profile_refs=_profile_refs(profile), breaks=breaks, award_ids_seen=sorted(rules.parse_award_rows(tools.history)), sources=sources, degraded=degraded, audit=audit, elapsed_s=trace.elapsed(), cost=trace.cost(),
         events=trace.events,
     )
 
@@ -336,11 +350,16 @@ async def scan(
     sem = asyncio.Semaphore(concurrency)
 
     async def run(nid: str) -> RunResult | None:
+        # each notice gets its own run id, trace and usage, so concurrent runs never mix events or cost
+        child = Trace(new_run_id())
+        child.echo = trace.echo
+        trace.emit("orchestrator", "start", summary=f"{nid} -> run {child.run_id}", notice_id=nid, run_id=child.run_id)
         async with sem:
             try:
-                return await triage_one(nid, client, trace, llm)
+                return await triage_one(nid, client, child, llm.fork(child))
             except Exception as exc:  # noqa: BLE001 - one bad opportunity must not sink the batch
-                trace.emit("orchestrator", "failed", summary=f"{nid}: {type(exc).__name__}: {str(exc)[:200]}")
+                trace.emit("orchestrator", "failed", summary=f"{nid}: {type(exc).__name__}: {str(exc)[:200]}",
+                           notice_id=nid, run_id=child.run_id)
                 return None
 
     results = await asyncio.gather(*(run(n) for n in picks))
@@ -355,13 +374,27 @@ def save(result: RunResult) -> str:
     return str(path)
 
 
+RUN_FILE = re.compile(r"^(?P<notice>.+)-(?P<run>\d{8}-\d{6}(?:-[0-9a-f]{6})?)\.json$")
+
+
 def new_run_id() -> str:
-    return datetime.now().strftime("%Y%m%d-%H%M%S")
+    """Timestamp for sorting plus a random suffix, so runs started in the same second never collide."""
+    return f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
 
 
 def _refs(c) -> str:
     refs = list(dict.fromkeys([x.paragraph_id for x in c.citations] + c.award_ids))
     return f" _[{', '.join(refs)}]_" if refs else ""
+
+
+def _line_refs(l) -> str:
+    ids = (list(getattr(l, "requirement_ids", [])) + list(getattr(l, "profile_ids", []))
+           + list(getattr(l, "award_ids", [])) + [c.paragraph_id for c in getattr(l, "citations", [])])
+    return f" _[{', '.join(dict.fromkeys(ids))}]_" if ids else ""
+
+
+def _clause(c) -> str:
+    return f' ([{c.paragraph_id}] "{c.quote}")' if c else ""
 
 
 def render_markdown(r: RunResult) -> str:
@@ -386,15 +419,30 @@ def render_markdown(r: RunResult) -> str:
     L += [f"| Gate: {g.gate} | {g.status} | code | {g.reasoning} |" for g in d.gates]
     L += [f"| {l.dimension.replace('_', ' ')} | "
           f"{f'{l.score}/{l.max_score}' if getattr(l, 'known', True) else f'unknown (0 to {l.max_score})'} | "
-          f"{l.decided_by} | {l.reasoning} |" for l in d.lines]
+          f"{l.decided_by.replace('model_labels', 'model labels, code points')} | {l.reasoning}{_line_refs(l)} |"
+          for l in d.lines]
     hi = getattr(d, "total_max", None)
     span = f"{d.total} to {hi}" if hi not in (None, d.total) else f"{d.total}"
     L += [f"| **Total** | **{span}/100** | code | 70+ bid, 50 to 69 bid with teaming; "
           "unknown inputs give a range |", ""]
+    if r.fit:
+        by_id = {x.id: x for x in r.requirements.requirements}
+        L += ["## Fit labels (model labeled, code scored)", "| Item | Label | Capability / supports | Why |",
+              "|---|---|---|---|"]
+        L += [f"| {c.requirement_id}: {by_id[c.requirement_id].text if c.requirement_id in by_id else ''} | "
+              f"{c.coverage.replace('_', ' ')} | "
+              f"{f'{c.capability_id} {r.profile_refs.get(c.capability_id, chr(32)).strip()}' if c.capability_id else ''}"
+              f" | {c.reason} |" for c in r.fit.coverage]
+        L += [f"| {x.reference_id}: {r.profile_refs.get(x.reference_id, '')} | {x.relevance.replace('_', ' ')} | "
+              f"{', '.join(x.requirement_ids)} | {x.reason} |" for x in r.fit.references]
+        L.append("")
     L += ["## Hard constraints",
           f"- Set-aside: {f.set_aside_category or 'none'} (SAM code {f.set_aside_code or 'none'})",
-          f"- Facility clearance: {r.requirements.facility_clearance_level}; personnel: "
-          f"{r.requirements.personnel_clearance_level}; hosting: {r.requirements.hosting_level}", ""]
+          f"- Facility clearance: {r.requirements.facility_clearance_level}"
+          f"{_clause(r.requirements.facility_clearance_evidence)}",
+          f"- Personnel clearance: {r.requirements.personnel_clearance_level}"
+          f"{_clause(r.requirements.personnel_clearance_evidence)}",
+          f"- Hosting: {r.requirements.hosting_level}{_clause(r.requirements.hosting_evidence)}", ""]
     for title, sec in (("What they're buying", n.scope), ("Gaps", n.fit), ("Competition", n.competition)):
         L.append(f"## {title}")
         L += [f"- {'' if c.kind == 'fact' else '_(judgment)_ '}{c.text}{_refs(c)}" for c in sec]
@@ -418,7 +466,9 @@ def render_markdown(r: RunResult) -> str:
     L += ["## Next steps"] + [f"- {s}" for s in n.next_steps] + [""]
     L += ["## Open questions"] + [f"- {q}" for q in n.open_questions] + [""]
     g, a = r.narrative_grounding, r.audit
-    L.append(f"---\nGrounding {g.passed}/{g.checked} · {len(g.removed_claims)} removed · "
+    counts = (f"Facts {g.facts_supported}/{g.facts} verified · {g.judgments} judgments" if not r.legacy
+              else f"Grounding {g.passed}/{g.checked}")
+    L.append(f"---\nRun {r.run_id} · {counts} · {len(g.removed_claims)} removed · "
              f"fallbacks: {', '.join(r.degraded) or 'none'} · "
              f"{a.decided_by_code} decisions by code, {a.decided_by_model} "
              f"{'by model' if r.legacy else 'labels by model'} · input {a.input_hash} · "

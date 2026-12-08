@@ -31,11 +31,15 @@ async def _scan(keywords: str | None, naics: str | None, top_k: int) -> None:
         screened, results = await orchestrator.scan(client, trace, keywords, naics, top_k)
     for d in screened.decisions:
         print(f"  {d.priority:<12} {d.notice_id}  {d.reason}")
+    total = 0.0
     for r in results:
         orchestrator.save(r)
-        score = "not scored" if r.decision.missing else r.decision.total
-        print(f"\n{r.notice_id}: {r.decision.recommendation} ({score}) {r.narrative.headline}")
-    print(f"\nUsage: {trace.cost()}")
+        d = r.decision
+        score = d.total if d.total_max in (None, d.total) else f"{d.total} to {d.total_max}"
+        print(f"\n{r.notice_id} (run {r.run_id}): {d.recommendation} ({score}) {r.narrative.headline}")
+        print(f"  usage: {r.cost}")
+        total += r.cost.get("total_usd") or 0
+    print(f"\nTotal across {len(results)} runs: ${total:.4f}")
 
 
 def main() -> None:

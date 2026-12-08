@@ -209,6 +209,25 @@ def parse_award_rows(tool_history: list[tuple[str, dict, str]]) -> dict[str, dic
     return rows
 
 
+def award_search_status(tool_history: list[tuple[str, dict, str]]) -> tuple[int, int]:
+    """(answered, failed) award searches. An empty list is an answer; an error object or a
+    non-JSON reply means the data source failed."""
+    ok = failed = 0
+    for name, _, text in tool_history:
+        if name != "search_awards":
+            continue
+        err = False
+        for chunk in filter(None, re.split(r"\n(?=[\[{])", text.strip())):
+            try:
+                obj = json.loads(chunk)
+            except json.JSONDecodeError:
+                err = True
+                continue
+            err |= any(isinstance(o, dict) and "error" in o for o in (obj if isinstance(obj, list) else [obj]))
+        ok, failed = (ok, failed + 1) if err else (ok + 1, failed)
+    return ok, failed
+
+
 def _amount(row: dict[str, Any]) -> float | None:
     """Usable award amount, or None (missing, zero, negative or not a number)."""
     try:
@@ -539,7 +558,10 @@ def past_performance_line(fit: FitAssessment | None, profile: dict[str, Any], pa
 
 def competitive_line(intel: VerifiedIntel, reviewed: bool) -> ScoreLine:
     """From the verified award labels: no same-work or adjacent holders 10, adjacent only 7,
-    one same-work incumbent 5, two or more 3. Unknown if the awards were never reviewed."""
+    one same-work incumbent 5, two or more 3. Unknown if the awards were never reviewed, or if
+    every award search failed (a failed search says nothing about competition)."""
+    if intel.searches_failed and not intel.searches_ok:
+        return _unknown("competitive_position", "Not scored: the award search failed (USAspending unavailable).")
     if not reviewed:
         return _unknown("competitive_position", "Not scored: awards were not reviewed (intel step unavailable).")
     n, adj = len(intel.incumbents), len(intel.adjacent)
@@ -676,6 +698,12 @@ def build_narrative(
 
     competition = [Claim(text=f"{i.name}: {len(i.awards)} same-work award(s), ${i.total_usd:,.0f} total.",
                          kind="fact", award_ids=[a.award_id for a in i.awards]) for i in intel.incumbents[:3]]
+    if intel.searches_failed and not intel.searches_ok:
+        competition.append(Claim(text="Award search failed (USAspending unavailable): competition and contract "
+                                      "value are unknown.", kind="judgment"))
+    elif intel.searches_ok and not intel.awards_seen:
+        competition.append(Claim(text="Award search answered with no matching awards for this buyer and NAICS.",
+                                 kind="judgment"))
     if intel.price_sample:
         ids = [p.award_id for p in intel.price_sample]
         competition.append(Claim(

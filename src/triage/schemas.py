@@ -224,6 +224,8 @@ class VerifiedIntel(BaseModel):
     comparable_median_usd: float | None
     comparable_high_usd: float | None
     awards_seen: int  # unique rows USAspending returned in this run
+    searches_ok: int = 0  # award searches that answered (an empty answer counts: it means no awards)
+    searches_failed: int = 0  # award searches that errored (the data source failed: nothing is known)
     confidence: str
     notes: str
 

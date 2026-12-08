@@ -35,7 +35,8 @@ async def opportunities(keywords: str | None = None):
             result = await client.call_tool("list_saved_opportunities", {})
     rows = [json.loads(c.text) for c in result.content if getattr(c, "text", None)]
     rows = [r for r in rows if isinstance(r, dict) and r.get("noticeId")]
-    triaged = {p.name.rsplit("-", 2)[0] for p in settings.runs_dir.glob("*.json")} if settings.runs_dir.exists() else set()
+    triaged = ({m["notice"] for p in settings.runs_dir.glob("*.json") if (m := orchestrator.RUN_FILE.match(p.name))}
+               if settings.runs_dir.exists() else set())
     # same code screen the scan uses (set-aside, NAICS, days left); the UI hides failures by default
     screen = {d.notice_id: d for d in rules.screen(rows, rules.load_profile()).decisions}
     for r in rows:

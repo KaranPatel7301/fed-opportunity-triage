@@ -738,3 +738,86 @@ async def test_new_result_round_trips(tmp_path, monkeypatch):
     assert back.schema_version == orchestrator.SCHEMA_VERSION and not back.legacy
     assert back.decision == r.decision and back.fit == r.fit
     assert not orchestrator.render_markdown(back).startswith("> Legacy")
+
+
+# ---------- runs: unique ids, own traces and usage, evidence that resolves ----------
+def test_run_ids_are_unique_and_parseable():
+    ids = {orchestrator.new_run_id() for _ in range(500)}
+    assert len(ids) == 500                                          # same second, still unique
+    m = orchestrator.RUN_FILE.match(f"DEMO-0001-{next(iter(ids))}.json")
+    assert m and m["notice"] == "DEMO-0001"
+    assert orchestrator.RUN_FILE.match("DEMO-0001-20261207-101500.json")["notice"] == "DEMO-0001"  # older name
+
+
+async def test_concurrent_scan_runs_keep_their_own_trace_and_usage(monkeypatch):
+    from triage.schemas import ScreenDecision, ScreenResult
+
+    monkeypatch.setattr(rules, "screen", lambda found, profile, today=None: ScreenResult(decisions=[
+        ScreenDecision(notice_id=n, priority="deep_triage", reason="") for n in ("DEMO-0001", "DEMO-0002")]))
+    trace = Trace("scan")
+    async with orchestrator.connect(in_process=True) as client:
+        _, results = await orchestrator.scan(client, trace, llm=fake_llm_for(trace), concurrency=2)
+    assert sorted(r.notice_id for r in results) == ["DEMO-0001", "DEMO-0002"]
+    assert len({r.run_id for r in results}) == 2 and trace.run_id not in {r.run_id for r in results}
+    for r in results:
+        opened = {e["args"]["notice_id"] for e in r.events if e.get("tool") == "get_opportunity" and "args" in e}
+        assert opened == {r.notice_id}                              # no events from the other notice
+        calls = sum(u["calls"] for u in r.cost["per_model"].values())
+        # its own calls only: extract, intel turns, judge (a shared trace would show 7 for both)
+        assert calls == {"DEMO-0001": 4, "DEMO-0002": 3}[r.notice_id]
+    starts = {e["notice_id"]: e["run_id"] for e in trace.events if e["kind"] == "start"}
+    assert starts == {r.notice_id: r.run_id for r in results}       # the parent trace maps notice -> run
+
+
+async def test_every_evidence_id_on_a_score_resolves():
+    trace = Trace("ev")
+    async with orchestrator.connect(in_process=True) as client:
+        r = await orchestrator.triage_one("DEMO-0001", client, trace, fake_llm_for(trace), as_of=date(2026, 12, 8))
+    req_ids = {x.id for x in r.requirements.requirements}
+    for line in r.decision.lines:
+        assert set(line.requirement_ids) <= req_ids, line.dimension
+        assert set(line.award_ids) <= set(r.award_ids_seen), line.dimension
+        assert set(line.profile_ids) <= set(r.profile_refs), line.dimension
+        assert all(c.paragraph_id in r.sources for c in line.citations), line.dimension
+    lines = {l.dimension: l for l in r.decision.lines}
+    assert lines["technical_match"].profile_ids == ["C1", "C2"]
+    assert lines["competitive_position"].award_ids == ["DEMO-36C10X21F0091", "DEMO-36C10X22F0177"]
+    assert lines["compliance_readiness"].citations[0].paragraph_id == "pws#p8"
+    g = r.narrative_grounding
+    assert g.facts == g.facts_supported > 0 and g.judgments > 0      # facts and judgments counted apart
+    md = orchestrator.render_markdown(r)
+    assert "## Fit labels" in md and "| R1: " in md and "C1 High-volume data reconciliation" in md
+    assert '[pws#p8] "All systems shall operate' in md and f"Run {r.run_id}" in md
+
+
+async def _run_with_award_search(monkeypatch, behavior):
+    from triage import mcp_server
+
+    monkeypatch.setattr(mcp_server.spending, "search_awards", behavior)
+    trace = Trace("awards")
+    async with orchestrator.connect(in_process=True) as client:
+        return await orchestrator.triage_one("DEMO-0001", client, trace, fake_llm_for(trace), as_of=date(2026, 12, 8))
+
+
+async def test_empty_award_search_is_an_answer(monkeypatch):
+    r = await _run_with_award_search(monkeypatch, lambda *a, **k: [])
+    lines = {l.dimension: l for l in r.decision.lines}
+    assert lines["competitive_position"].known and lines["competitive_position"].score == 10
+    assert lines["scale_and_value"].known is False                  # no same-work amounts: value unknown
+    assert not any(b.field == "baseline_search" for b in r.breaks)
+    assert any("no matching awards" in c.text for c in r.narrative.competition)
+    assert (r.decision.total, r.decision.total_max, r.decision.recommendation) == (73, 83, "bid")
+
+
+async def test_failed_award_source_is_unknown_not_empty(monkeypatch):
+    def down(*a, **k):
+        raise ConnectionError("USAspending timed out")
+
+    r = await _run_with_award_search(monkeypatch, down)
+    lines = {l.dimension: l for l in r.decision.lines}
+    assert lines["competitive_position"].known is False             # a failure says nothing about competition
+    assert lines["scale_and_value"].known is False
+    assert r.intel.searches_failed and not r.intel.searches_ok
+    assert any(b.field == "baseline_search" and b.resolution == "needs_review" for b in r.breaks)
+    assert any("Award search failed" in c.text for c in r.narrative.competition)
+    assert (r.decision.total, r.decision.total_max, r.decision.recommendation) == (63, 83, "needs_review")
