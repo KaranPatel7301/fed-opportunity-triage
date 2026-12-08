@@ -614,7 +614,7 @@ def decide(gate_results: list[GateResult], lines: list[ScoreLine], gaps: list[st
         rec = "no_bid"
     else:
         r_lo, r_hi = band(lo), band(hi)
-        open_items += [f"{g.gate} gate unresolved: {g.reasoning}" for g in unresolved if r_hi != "no_bid"]
+        open_items += [f"{g.gate} gate unresolved: {g.reasoning.rstrip('.')}" for g in unresolved if r_hi != "no_bid"]
         if r_lo != r_hi:
             unknown = [l.dimension for l in lines if not l.known] + missing
             open_items.append(f"score could be {lo} to {hi} depending on unknown inputs ({', '.join(unknown)})")

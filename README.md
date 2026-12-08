@@ -21,27 +21,30 @@ The recommendation is advisory; a person makes the bid decision.
 ## How it works
 
 Built like a reconciliation pipeline. Claude is called for understanding only: reading the PWS,
-picking out incumbents, and three judgment scores. Everything else, including screening and the
-brief's text, is deterministic code. Every disagreement or failed check is logged as a break.
+labeling past awards (same work, adjacent, unrelated), and labeling how each requirement and
+reference matches the company. Claude never picks a number. Code checks every label against the
+source, turns labels into points with fixed formulas, and writes the brief. Every disagreement or
+failed check is logged as a break, and missing data gives a score range instead of a guess.
 
 | # | Stage | Who |
 |---|---|---|
 | 1 | Ingest documents through the MCP server | code |
 | 2 | Normalize SAM.gov metadata (the system of record) | code |
-| 3 | Extract requirements with verbatim citations | model |
-| 4 | Reconcile: verify quotes, compare with metadata | code |
-| 5 | Enrich: baseline award search, intel agent, verify ids, recompute $ | code + model |
-| 6 | Score: gates, compliance, scale in code; 3 judgment scores by model; total in code | code + model |
+| 3 | Extract requirements, plus the exact clause for each clearance and hosting level | model |
+| 4 | Reconcile: verify every quote word for word, check each clause states its level, compare with metadata | code |
+| 5 | Enrich: baseline award search, intel agent labels awards, code prices same-work awards only | code + model |
+| 6 | Score: gates and every point in code; Opus labels requirement coverage and references | code + model |
 | 7 | Write the brief from verified data (templates) | code |
 | 8 | Verify every claim again; remove anything unverified | code |
 
 - **MCP server** (`src/triage/mcp_server.py`): `search_opportunities`, `get_opportunity`,
   `read_document`, `search_awards`, plus the capability profile as a resource.
-- **Rules engine** (`src/triage/rules.py`): normalize, reconcile, verify awards, gates, scores.
-  No model calls.
+- **Rules engine** (`src/triage/rules.py`): normalize, reconcile, verify awards, gates, scoring
+  formulas, missing-data bounds. No model calls.
 - **Agents** (`src/triage/agents/`): extractor (Sonnet), intel (Sonnet, MCP tool loop), judge (Opus).
   These are the only model calls. Each has a deterministic fallback.
-- **Skill** (`skills/capability-fit/`): rubric and company profile.
+- **Skill** (`skills/capability-fit/`): labeling rules and the company profile (capability and
+  reference ids the judge must cite).
 - **Replay cache + audit record**: same inputs give the same output; every run records its
   input hash, prompt version, models and breaks.
 
@@ -57,6 +60,8 @@ cp .env.example .env            # add ANTHROPIC_API_KEY
 triage run DEMO-0001            # one opportunity, trace in the terminal
 triage serve                    # UI at http://127.0.0.1:8000
 pytest                          # full pipeline with a scripted LLM, no API key needed
+python evals/run_evals.py --mode scripted --repeat 3 --as-of 2026-12-08   # offline eval
+python evals/run_evals.py --mode fresh --repeat 3 --as-of 2026-12-08      # live Claude, 3 reps
 ```
 
 Live data: add `SAM_API_KEY` to `.env` and set `TRIAGE_MODE=live`. A personal SAM.gov key with

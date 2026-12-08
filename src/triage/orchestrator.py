@@ -259,7 +259,11 @@ async def triage_one(
     # 6 score -------------------------------------------------------------
     trace.stage("score", "start")
     gate_results = rules.gates(facts, req, profile)
-    compliance = (rules.not_scored("compliance_readiness", "Not scored: the documents could not be read.")
+    if "extract" in degraded:  # levels are unknown because the reading step failed, not because the text is silent
+        gate_results = [g.model_copy(update={"reasoning": "Unknown: requirement extraction failed, so clearance "
+                                             "levels were not read."}) if g.gate == "clearance" else g
+                        for g in gate_results]
+    compliance = (rules.not_scored("compliance_readiness", "Not scored: requirement extraction failed.")
                   if "extract" in degraded else rules.compliance_score(req, profile))
     code_lines = [compliance, rules.scale_score(verified, profile)]
     fit = None
