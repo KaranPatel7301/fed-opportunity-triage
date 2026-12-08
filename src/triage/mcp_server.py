@@ -12,6 +12,7 @@ agency's internal contract system means swapping this server, not the agents.
 from __future__ import annotations
 
 import json
+import logging
 from functools import lru_cache
 from typing import Any
 
@@ -21,6 +22,9 @@ from triage.config import settings
 from triage.data.cache import QuotaError
 from triage.data.sam import SamClient, deadline_days, summarize
 from triage.data.usaspending import UsaSpendingClient
+
+# httpx logs every URL at INFO, and SAM.gov puts the API key in the URL. Keep keys out of logs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 server = MCPServer(
     name="fed-contracting-data",
@@ -36,8 +40,13 @@ spending = UsaSpendingClient()
 
 
 @lru_cache(maxsize=64)
+def _fetch(notice_id: str):
+    docs, problems = sam.get_documents(notice_id)
+    return {d.doc_id: d for d in docs}, tuple(problems)
+
+
 def _docs(notice_id: str):
-    return {d.doc_id: d for d in sam.get_documents(notice_id)}
+    return _fetch(notice_id)[0]
 
 
 def _err(exc: Exception) -> dict[str, Any]:
@@ -54,7 +63,10 @@ def search_opportunities(
 ) -> list[dict[str, Any]]:
     """Search open SAM.gov contract opportunities. keywords match the title. naics is a
     6-digit NAICS code. set_aside is a SAM set-aside code like SBA, 8A, SDVOSBC, WOSB."""
-    return sam.search(keywords, naics, set_aside, days_back, min(limit, 25))
+    try:
+        return sam.search(keywords, naics, set_aside, days_back, min(limit, 25))
+    except Exception as exc:  # noqa: BLE001
+        return [_err(exc)]
 
 
 @server.tool()
@@ -63,8 +75,8 @@ def get_opportunity(notice_id: str) -> dict[str, Any]:
     performance, and the list of documents available for read_document."""
     try:
         opp = sam.get_opportunity(notice_id)
-        docs = _docs(notice_id)
-    except (KeyError, QuotaError) as exc:
+        docs, problems = _fetch(notice_id)
+    except Exception as exc:  # noqa: BLE001 - a tool returns an error object, it never crashes the client
         return _err(exc)
     return summarize(opp) | {
         "daysUntilDeadline": deadline_days(opp),
@@ -75,6 +87,7 @@ def get_opportunity(notice_id: str) -> dict[str, Any]:
         "documents": [
             {"doc_id": d.doc_id, "title": d.title, "paragraphs": len(d.paragraphs)} for d in docs.values()
         ],
+        "documentProblems": list(problems),
     }
 
 
@@ -84,7 +97,7 @@ def read_document(notice_id: str, doc_id: str, start: int = 1, max_paragraphs: i
     max_paragraphs to page through long documents."""
     try:
         doc = _docs(notice_id)[doc_id]
-    except KeyError:
+    except Exception:  # noqa: BLE001
         return json.dumps({"error": "unknown doc_id", "available": list(_docs(notice_id))})
     sub = doc.model_copy(update={"paragraphs": doc.paragraphs[start - 1 : start - 1 + max_paragraphs]})
     return sub.render()

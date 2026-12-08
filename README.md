@@ -20,9 +20,9 @@ The recommendation is advisory; a person makes the bid decision.
 
 ## How it works
 
-Built like a reconciliation pipeline. Code owns everything structured data can answer; Claude
-only reads free text and makes judgment calls; every disagreement or failed check is logged as
-a break.
+Built like a reconciliation pipeline. Claude is called for understanding only: reading the PWS,
+picking out incumbents, and three judgment scores. Everything else, including screening and the
+brief's text, is deterministic code. Every disagreement or failed check is logged as a break.
 
 | # | Stage | Who |
 |---|---|---|
@@ -32,14 +32,15 @@ a break.
 | 4 | Reconcile: verify quotes, compare with metadata | code |
 | 5 | Enrich: baseline award search, intel agent, verify ids, recompute $ | code + model |
 | 6 | Score: gates, compliance, scale in code; 3 judgment scores by model; total in code | code + model |
-| 7 | Write the narrative (tables come from code) | model |
-| 8 | Verify every claim, one revision, fail closed | code |
+| 7 | Write the brief from verified data (templates) | code |
+| 8 | Verify every claim again; remove anything unverified | code |
 
 - **MCP server** (`src/triage/mcp_server.py`): `search_opportunities`, `get_opportunity`,
   `read_document`, `search_awards`, plus the capability profile as a resource.
 - **Rules engine** (`src/triage/rules.py`): normalize, reconcile, verify awards, gates, scores.
   No model calls.
-- **Agents** (`src/triage/agents/`): extractor, intel (MCP tool loop), judge, writer, screener.
+- **Agents** (`src/triage/agents/`): extractor (Sonnet), intel (Sonnet, MCP tool loop), judge (Opus).
+  These are the only model calls. Each has a deterministic fallback.
 - **Skill** (`skills/capability-fit/`): rubric and company profile.
 - **Replay cache + audit record**: same inputs give the same output; every run records its
   input hash, prompt version, models and breaks.

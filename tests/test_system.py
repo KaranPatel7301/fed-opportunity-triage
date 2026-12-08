@@ -113,7 +113,8 @@ async def test_pipeline_catches_every_planted_mistake():
     assert lines["competitive_position"] == (10, "model")
     assert r.decision.total == 76 and r.decision.recommendation == "bid"
 
-    assert r.revisions == 1 and r.narrative_grounding.ok                    # bad quote fixed on revision
+    assert r.narrative_grounding.ok and not r.narrative_grounding.removed_claims  # brief built from verified data
+    assert r.narrative.headline.startswith("Bid (76/100)")
     stages = [e["agent"] for e in r.events if e["kind"] == "stage" and e["status"] == "done"]
     assert stages == [s for s, _ in orchestrator.STAGES]
     assert "## Decision breakdown" in orchestrator.render_markdown(r)
@@ -135,7 +136,7 @@ async def test_replay_cache_makes_reruns_identical(tmp_path):
             results.append((await orchestrator.triage_one("DEMO-0002", client, trace, llm), llm))
     (r1, _), (r2, llm2) = results
     assert r1.decision == r2.decision and r1.narrative == r2.narrative
-    assert set(llm2.cache_hits) == {"extractor", "intel", "judge", "writer"}
+    assert set(llm2.cache_hits) == {"extractor", "intel", "judge"}
     assert llm2.client.messages.calls == []  # second run made zero API calls
 
 
@@ -163,7 +164,7 @@ async def _run_with_failures(notice: str, fail: set[str]):
 
 async def test_every_model_step_failing_still_produces_a_safe_brief():
     r = await _run_with_failures("DEMO-0001", {"req", "intel", "scores", "narrative"})
-    assert r.degraded == ["extract", "enrich", "write"]  # judge is skipped when extraction failed
+    assert r.degraded == ["extract", "enrich"]           # judge is skipped when extraction failed
     assert r.decision.recommendation == "needs_review"   # never a guess
     lines = {l.dimension: l for l in r.decision.lines}
     assert lines["compliance_readiness"].score == 0      # not scored when documents weren't read
@@ -181,10 +182,24 @@ async def test_gate_failure_still_wins_when_models_are_down():
     assert r.decision.recommendation == "no_bid"
 
 
-async def test_writer_outage_falls_back_to_template():
-    r = await _run_with_failures("DEMO-0001", {"narrative"})
-    assert r.degraded == ["write"] and r.decision.recommendation == "bid"
-    assert "model writer unavailable" in r.narrative.headline and r.narrative_grounding.ok
+async def test_brief_is_deterministic():
+    briefs = []
+    for _ in range(2):
+        trace = Trace("det")
+        async with orchestrator.connect(in_process=True) as client:
+            r = await orchestrator.triage_one("DEMO-0001", client, trace, fake_llm_for(trace))
+        briefs.append(r.narrative)
+    assert briefs[0] == briefs[1]  # same model outputs in -> identical brief out
+
+
+def test_screen_is_code_only():
+    summaries = [
+        {"noticeId": "A", "setAsideCode": "SBA", "naicsCode": "541512", "responseDeadLine": "2099-01-01"},
+        {"noticeId": "B", "setAsideCode": "8A", "naicsCode": "541512", "responseDeadLine": "2099-01-01"},
+        {"noticeId": "C", "setAsideCode": None, "naicsCode": "238210", "responseDeadLine": "2099-01-01"},
+    ]
+    res = {d.notice_id: d.priority for d in rules.screen(summaries, rules.load_profile()).decisions}
+    assert res == {"A": "deep_triage", "B": "skip", "C": "skip"}
 
 
 def test_borderline_flag():
@@ -196,3 +211,42 @@ def test_borderline_flag():
     assert rules.decide(g, lines, ms).borderline
     lines[0].score = 60
     assert not rules.decide(g, lines, ms).borderline
+
+
+# ---------- SAM.gov client edge cases (no network) ----------
+def _live_sam(monkeypatch, tmp_path, handler):
+    import httpx
+    from types import SimpleNamespace
+
+    import triage.data.sam as sam_mod
+
+    fake_settings = SimpleNamespace(live=True, sam_api_key="KEY", cache_dir=tmp_path,
+                                    fixtures_dir=tmp_path / "fixtures")
+    monkeypatch.setattr(sam_mod, "settings", fake_settings)
+    seen = []
+
+    def fake_get(url, **kw):
+        seen.append(str(url))
+        return handler(httpx.URL(url), httpx.Request("GET", url))
+
+    monkeypatch.setattr(sam_mod.httpx, "get", fake_get)
+    return sam_mod.SamClient(), seen
+
+
+def test_api_key_is_added_without_dropping_existing_query(monkeypatch, tmp_path):
+    import httpx
+
+    client, seen = _live_sam(monkeypatch, tmp_path,
+                             lambda u, req: httpx.Response(200, json={"description": "<p>Hello</p>"}, request=req))
+    client._get("https://api.sam.gov/prod/opportunities/v1/noticedesc?noticeid=ABC")
+    assert "noticeid=ABC" in seen[0] and "api_key=KEY" in seen[0]
+
+
+def test_failed_description_is_skipped_not_fatal(monkeypatch, tmp_path):
+    import httpx
+
+    client, _ = _live_sam(monkeypatch, tmp_path, lambda u, req: httpx.Response(400, request=req))
+    opp = {"noticeId": "N1", "title": "t", "description": "https://api.sam.gov/x?noticeid=N1", "resourceLinks": []}
+    client._remember(opp)
+    docs, problems = client.get_documents("N1")
+    assert docs == [] and problems and problems[0].startswith("description: HTTPStatusError")

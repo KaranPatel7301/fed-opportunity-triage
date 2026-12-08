@@ -56,8 +56,9 @@ class SamClient:
             raise QuotaError("Offline mode: not in fixtures or cache. Set TRIAGE_MODE=live to fetch.")
         if not settings.sam_api_key:
             raise QuotaError("SAM_API_KEY is not set.")
-        params = {**(params or {}), "api_key": settings.sam_api_key}
-        resp = httpx.get(url, params=params, timeout=60, follow_redirects=True)
+        # merge, don't replace: SAM.gov's description links already carry ?noticeid=...
+        full = httpx.URL(url).copy_merge_params({**(params or {}), "api_key": settings.sam_api_key})
+        resp = httpx.get(full, timeout=60, follow_redirects=True)
         self.calls_made += 1
         if resp.status_code == 429:
             raise QuotaError("SAM.gov daily quota reached for this key.")
@@ -150,24 +151,40 @@ class SamClient:
         return data[0]
 
     # ---------- documents ----------
-    def get_documents(self, notice_id: str) -> list[Document]:
-        """Description + every attachment, as paragraph-addressable documents."""
+    def get_documents(self, notice_id: str) -> tuple[list[Document], list[str]]:
+        """Description + every attachment, as paragraph-addressable documents.
+
+        Never fails as a whole: a description or attachment that can't be fetched or read is
+        skipped and reported in the second return value, so the run continues with what it has.
+        """
         opp = self.get_opportunity(notice_id)
         docs: list[Document] = []
+        problems: list[str] = []
 
         desc = opp.get("description_text")
         if desc is None and str(opp.get("description", "")).startswith("http"):
-            desc = self._fetch_description(notice_id, opp["description"])
+            try:
+                desc = self._fetch_description(notice_id, opp["description"])
+            except Exception as exc:  # noqa: BLE001
+                problems.append(f"description: {type(exc).__name__}: {str(exc)[:120]}")
         if desc:
             docs.append(to_document("desc", "Notice description", desc))
 
         folder = self._attachment_dir(notice_id)
         if not any(folder.glob("*")) and opp.get("resourceLinks"):
-            self._download_attachments(opp["resourceLinks"], folder)
+            problems += self._download_attachments(opp["resourceLinks"], folder)
         for i, f in enumerate(sorted(p for p in folder.glob("*") if p.is_file()), 1):
             doc_id = re.sub(r"[^a-z0-9]+", "-", f.stem.lower()).strip("-")[:24] or f"att{i}"
-            docs.append(to_document(doc_id, f.name, extract_text(f.name, f.read_bytes())))
-        return docs
+            try:
+                doc = to_document(doc_id, f.name, extract_text(f.name, f.read_bytes()))
+            except Exception as exc:  # noqa: BLE001 - e.g. a scanned or corrupt PDF
+                problems.append(f"{f.name}: could not read ({type(exc).__name__})")
+                continue
+            if doc.paragraphs:
+                docs.append(doc)
+            else:
+                problems.append(f"{f.name}: no extractable text (possibly a scanned PDF)")
+        return docs, problems
 
     def _attachment_dir(self, notice_id: str) -> Path:
         fixture = self.fixtures / "attachments" / notice_id
@@ -191,13 +208,22 @@ class SamClient:
 
         return html_to_text(hit)
 
-    def _download_attachments(self, links: list[str], folder: Path) -> None:
-        for i, link in enumerate(links, 1):
-            resp = self._get(link)
+    def _download_attachments(self, links: list[str], folder: Path, max_files: int = 4) -> list[str]:
+        """Download up to max_files attachments (each costs quota). Returns problems, never raises."""
+        problems = []
+        for i, link in enumerate(links[:max_files], 1):
+            try:
+                resp = self._get(link)
+            except Exception as exc:  # noqa: BLE001
+                problems.append(f"attachment {i}: {type(exc).__name__}: {str(exc)[:120]}")
+                continue
             disp = resp.headers.get("content-disposition", "")
             m = re.search(r'filename="?([^";]+)', disp)
-            name = m.group(1) if m else f"attachment-{i}.pdf"
+            name = Path(m.group(1)).name if m else f"attachment-{i}.pdf"
             (folder / name).write_bytes(resp.content)
+        if len(links) > max_files:
+            problems.append(f"{len(links) - max_files} more attachments not downloaded (quota)")
+        return problems
 
 
 def deadline_days(opp: dict[str, Any]) -> int | None:

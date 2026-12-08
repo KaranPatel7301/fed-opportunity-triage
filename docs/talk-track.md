@@ -56,9 +56,9 @@ server, not the agents.
 automations they needed. That's the same loop a capture team would want: sit with them, see
 what they actually check, and encode it.
 
-**Model choice.** Sonnet for extraction and the tool loop, Opus for the final writing. That's the
-same split I use at work: the cheap model for high-volume structured work, the strong model where
-the quality of the writing matters.
+**Model choice.** Sonnet for reading the PWS and the intel tool loop, Opus for the three judgment
+scores. That's the same split I use at work: the cheaper model for high-volume structured work,
+the strong model where judgment quality matters. The brief itself is written by code.
 
 ## The design principle
 
@@ -73,8 +73,8 @@ the quality of the writing matters.
 | 4 | Reconcile | code | Every quote checked against its paragraph; extracted fields compared with Facts; breaks logged |
 | 5 | Enrich | code + model | Code always runs a baseline award search; the intel agent may search more and names incumbents; code verifies ids and recomputes totals |
 | 6 | Score | code + model | Code: 4 gates, compliance (15), scale (10). Model: technical match (40), past performance (25), competitive position (10), clamped to range. Code: total and recommendation |
-| 7 | Write | model | Narrative only. Gates, scores, constraints and incumbent table are rendered by code |
-| 8 | Verify | code | Every cited quote and award id checked; one revision; anything still unverified is removed |
+| 7 | Write | code | The brief is assembled from verified data by templates. Same inputs, same words |
+| 8 | Verify | code | Every cited quote and award id checked again; anything unverified is removed |
 
 ## Where mistakes come from and what catches them
 
@@ -86,7 +86,7 @@ the quality of the writing matters.
 | Model misreads the set-aside or NAICS | Gates read SAM.gov metadata, not model output. A disagreement becomes a `needs_review` break. |
 | Model says "bid" on something we're not eligible for | Eligibility, NAICS, clearance and timeline gates are code. Any failure caps the score at 20 and forces no-bid. |
 | Model scores outside the rubric | Clamped to range in code, logged as `auto_corrected`. |
-| Writer argues with the decision | The writer gets the decision as input and can't change it; the recommendation shown is the code's. |
+| A model writes something persuasive but wrong | No model writes the brief. Code assembles it from checked data, and model phrases that appear (requirement text, gaps) are labeled. |
 | Two runs give different answers | Replay cache keyed on prompt version and inputs. Rerunning is identical and free; "Fresh run" forces a new call. |
 | Claude is down or a call fails | SDK retries with backoff, then a deterministic fallback for that step, logged as a break. A failed gate still forces no-bid; missing judgment scores give `needs_review`, never a guess. |
 | Score lands right on a threshold | Code flags it as borderline (within 3 points of 50 or 70), so a person looks closer. |
@@ -96,7 +96,7 @@ Every one of these has a test that plants the mistake and checks the pipeline ca
 
 ## Where variability is allowed, and why
 
-Only four places, and each is bounded:
+Only three places, and each is bounded:
 
 1. **Reading free text** (extract): no rules engine can read a PWS. Bounded by a strict schema,
    enums for levels, and verbatim citations.
@@ -104,7 +104,8 @@ Only four places, and each is bounded:
    code-run baseline search and verification of every id.
 3. **Three judgment scores** (score): technical fit and past performance can't be computed. Bounded
    by anchor points in the skill and range clamps.
-4. **Wording the narrative** (write): bounded by citation checks and fail-closed removal.
+
+Screening, every decision, every number, and the brief's wording are code.
 
 ## Questions they'll probably ask
 
@@ -129,14 +130,14 @@ Pydantic validation on my side, and changed the tool loop to nudge instead of fo
 agency already uses, the MCP server pointed at internal data, audit logs kept per run (input hash,
 prompt version, models, every break), and the bid decision staying with a person.
 
-**Cost and latency?** About a minute and 5 model calls per opportunity in my runs. Opus writing
-is the slowest step. A screener on Sonnet filters search results first so deep triage only runs
-where it matters. Replays from cache cost nothing.
+**Cost and latency?** Three model calls per opportunity, plus one or two more if the intel agent
+searches. The screen over search results is code, so it's free and instant, and deep triage only
+runs on opportunities that pass it. Replays from cache cost nothing.
 
 **What happens if Claude is down?** Every model step has a fallback that's pure code. Extraction
 fails: gates that need the documents go to "unknown" and the outcome is `needs_review`. Intel fails:
-incumbents are ranked by award value from the baseline search. Writer fails: a template brief is
-built from verified data only. Gates from SAM.gov metadata still work, so an ineligible
+incumbents are ranked by award value from the baseline search. The brief never depends on a model:
+it's always built by code from verified data. Gates from SAM.gov metadata still work, so an ineligible
 opportunity is still a no-bid even with no model at all. There's a test that turns every model
 step off and checks the result is safe.
 

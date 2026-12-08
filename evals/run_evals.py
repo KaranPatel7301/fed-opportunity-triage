@@ -8,7 +8,8 @@ Metrics:
   recommendation   - agreement with your bid / bid_with_teaming / no_bid label
   constraints      - set-aside, NAICS, facility clearance, hosting level extracted correctly
   citations        - share of requirement citations that verify against the source text
-  memo claims      - share verified on first draft, and how many had to be removed
+  brief claims     - share of brief claims that verify against sources
+  fallbacks        - model steps that failed and used deterministic code instead
   breaks           - disagreements and failed checks the code caught
 """
 
@@ -68,8 +69,9 @@ async def evaluate(fake: bool, fresh: bool) -> str:
                     "score": r.decision.total,
                     "constraints": checks,
                     "req_cites": (r.requirements_grounding.passed, r.requirements_grounding.checked),
-                    "memo_first": (r.first_draft_grounding.passed, r.first_draft_grounding.checked),
+                    "memo_first": (r.narrative_grounding.passed, r.narrative_grounding.checked),
                     "removed": len(r.narrative_grounding.removed_claims),
+                    "fallbacks": ",".join(r.degraded) or "none",
                     "breaks": len(r.breaks),
                     "seconds": r.elapsed_s,
                     "tokens": sum(u["input"] + u["output"] for u in r.cost["per_model"].values()),
@@ -91,13 +93,13 @@ async def evaluate(fake: bool, fresh: bool) -> str:
         f"- Recommendation agreement: {agree}/{len(ok)} ({pct(agree, len(ok))})",
         f"- Constraint extraction (model fields): {sum(cons)}/{len(cons)} ({pct(sum(cons), len(cons))})",
         f"- Requirement citations verified: {pct(sum(a for a, _ in rc), sum(b for _, b in rc))}",
-        f"- Memo claims verified on first draft: {pct(sum(a for a, _ in mf), sum(b for _, b in mf))}",
+        f"- Brief claims verified: {pct(sum(a for a, _ in mf), sum(b for _, b in mf))}",
         f"- Claims removed after revision: {sum(r['removed'] for r in ok)}",
         f"- Breaks logged: {sum(r['breaks'] for r in ok)}",
         f"- Median latency: {round(statistics.median([r['seconds'] for r in ok]), 1) if ok else 'n/a'}s, "
         f"median tokens: {statistics.median([r['tokens'] for r in ok]) if ok else 'n/a'}",
         "",
-        "| Notice | Expected | Got | Score | Constraints | Req cites | Memo 1st draft | Removed | Sec |",
+        "| Notice | Expected | Got | Score | Constraints | Req cites | Brief verified | Removed | Sec |",
         "|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:

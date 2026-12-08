@@ -8,11 +8,11 @@ Source: invite from Aditi Joyce (Accenture Federal Services), received 12/7/2026
 | Requirement from the email | Where this repo meets it | Status |
 |---|---|---|
 | Agentic system built on Claude, Gemini, or GPT | Claude via the Anthropic API (`src/triage/llm.py`) | Done |
-| Orchestration of multiple agents | Orchestrator runs screener, extractor, intel, fit scorer, writer; extractor and intel run in parallel (`orchestrator.py`) | Done |
+| Orchestration of multiple agents | Orchestrator runs 8 stages with three agents (extractor, intel with its own MCP tool loop, judge) and a code rules engine; extraction runs in parallel with the baseline award search (`orchestrator.py`) | Done |
 | MCP server and/or client | Both: `mcp_server.py` (4 tools + 1 resource) and the orchestrator as MCP client over stdio | Done |
 | Accessing data via APIs | SAM.gov Get Opportunities API and USAspending award search (`data/`) | Code done, needs live test with a key |
-| Building skills | `skills/capability-fit/` (SKILL.md + profile), loaded by the fit scorer and screener | Done |
-| "Not production-ready, but sufficient complexity" | Typed contracts, code-side citation check with revision loop, rubric enforced in code, trace with token usage, tests | Done |
+| Building skills | `skills/capability-fit/` (SKILL.md + profile), loaded by the judge | Done |
+| "Not production-ready, but sufficient complexity" | Typed contracts, deterministic rules engine, citation and award checks, fallbacks per step, replay cache, audit record, tests | Done |
 
 ## What the interview needs (60 min)
 
@@ -21,7 +21,7 @@ Source: invite from Aditi Joyce (Accenture Federal Services), received 12/7/2026
 - [ ] Live demo: UI run on a real SAM.gov opportunity, trace streaming, cited memo
 - [x] Architecture diagram (`docs/architecture.md`, and slide 3)
 - [ ] Code walkthrough path: `mcp_server.py` -> `orchestrator.py` -> `llm.py` -> `grounding.py`
-- [ ] Explain model choices: Sonnet for extraction and tool loops, Opus for the memo
+- [ ] Explain model choices: Sonnet for extraction and the intel tool loop, Opus for the 3 judgment scores, code for everything else
 
 **Part 2, 30 min: deep dive.** Be ready for:
 - [ ] Why these agent boundaries (and what you'd merge or split)

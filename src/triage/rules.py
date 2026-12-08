@@ -35,6 +35,8 @@ from triage.schemas import (
     ModelScores,
     RequirementsExtraction,
     ScoreLine,
+    ScreenDecision,
+    ScreenResult,
     VerifiedAward,
     VerifiedIncumbent,
     VerifiedIntel,
@@ -365,27 +367,73 @@ def fallback_intel(rows: dict[str, dict[str, Any]]) -> CompetitiveIntel:
     )
 
 
-def fallback_narrative(facts: Facts, req: RequirementsExtraction, intel: VerifiedIntel, d: Decision) -> Narrative:
-    """Template brief built only from verified data, so it passes grounding by construction."""
-    label = d.recommendation.replace("_", " ")
-    failed = [g.gate for g in d.gates if g.status == "fail"]
-    unknown = [g.gate for g in d.gates if g.status == "unknown"]
-    why = (f"failed gate(s): {', '.join(failed)}" if failed else
-           f"judgment scores unavailable{'; unknown gate(s): ' + ', '.join(unknown) if unknown else ''}"
-           if d.missing else f"score {d.total}/100")
-    scope = [Claim(text=r.text, kind="fact", citations=r.citations[:1]) for r in req.requirements[:5]]
-    competition = [Claim(text=f"{i.name} holds related awards worth ${i.total_usd:,.0f} in total.", kind="fact",
-                         award_ids=[a.award_id for a in i.awards]) for i in intel.incumbents[:3]]
-    return Narrative(
-        headline=f"{label.capitalize()} ({why}). Generated from verified data only; model writer unavailable.",
-        scope=scope,
-        fit=[Claim(text=f"{l.dimension.replace('_', ' ').capitalize()}: {l.score}/{l.max_score}. {l.reasoning}",
-                   kind="judgment") for l in d.lines],
-        competition=competition,
-        next_steps=["Have an analyst read the solicitation and confirm the gates marked unknown."] if unknown
-        or d.missing else ["Review the cited requirements and decide whether to pursue."],
-        open_questions=list(req.ambiguities),
-    )
+def build_narrative(
+    facts: Facts, req: RequirementsExtraction, intel: VerifiedIntel, d: Decision, ms: ModelScores | None
+) -> Narrative:
+    """The brief's text, written by code from verified data. Same inputs, same words, every time.
+
+    Facts carry the citations or award ids they came from. Model-written phrases (requirement
+    text, score reasoning, gaps) appear only after they passed validation, and are labeled.
+    """
+    label = {"bid": "Bid", "bid_with_teaming": "Bid with a teaming partner", "no_bid": "No bid",
+             "needs_review": "Needs review"}[d.recommendation]
+    failed = [g for g in d.gates if g.status == "fail"]
+    unknown = [g for g in d.gates if g.status == "unknown"]
+    if failed:
+        reason = "fails " + ", ".join(g.gate for g in failed)
+    elif d.missing:
+        reason = "judgment scores unavailable, so no recommendation is made"
+    else:
+        ratio = sorted(d.lines, key=lambda l: l.score / l.max_score)
+        reason = (f"strongest: {ratio[-1].dimension.replace('_', ' ')} {ratio[-1].score}/{ratio[-1].max_score}; "
+                  f"weakest: {ratio[0].dimension.replace('_', ' ')} {ratio[0].score}/{ratio[0].max_score}")
+    headline = f"{label} ({d.total}/100): {reason}." + (" Borderline score." if d.borderline else "")
+
+    order = {"eligibility": 0, "security": 1, "technical": 2, "personnel": 3, "schedule": 4, "evaluation": 5}
+    reqs = sorted(req.requirements, key=lambda r: order.get(r.category, 9))
+    scope = []
+    if req.scope_summary:
+        scope.append(Claim(text=req.scope_summary, kind="judgment"))
+    scope += [Claim(text=r.text, kind="fact", citations=r.citations[:1]) for r in reqs[:6]]
+
+    # scores and their reasons are already in the decision table; this section is just the gaps
+    fit = [Claim(text=g, kind="judgment") for g in d.gaps]
+
+    competition = [Claim(text=f"{i.name}: {len(i.awards)} related award(s), ${i.total_usd:,.0f} total. {i.relevance}",
+                         kind="fact", award_ids=[a.award_id for a in i.awards]) for i in intel.incumbents[:3]]
+
+    steps = [f"Do not pursue: {g.gate} gate fails ({g.reasoning})" for g in failed]
+    if not failed:
+        steps += [f"Confirm with the contracting officer: {g.gate} ({g.reasoning})" for g in unknown]
+        steps += [f"Teaming: {t}" for t in d.teaming_suggestions]
+        if d.borderline or d.missing:
+            steps.append("Have a capture lead review before deciding; the score is not conclusive.")
+        if facts.response_deadline:
+            steps.append(f"Response due {facts.response_deadline} ({facts.days_until_deadline} days).")
+    return Narrative(headline=headline, scope=scope, fit=fit, competition=competition, next_steps=steps,
+                     open_questions=list(req.ambiguities))
+
+
+def screen(summaries: list[dict[str, Any]], profile: dict[str, Any], today: date | None = None) -> ScreenResult:
+    """First-pass screen on SAM.gov metadata only: set-aside, NAICS, days left. No model."""
+    certs = set(profile.get("certifications", []))
+    registered = {str(n) for n in profile.get("naics_registered", [])}
+    decisions = []
+    for s in summaries:
+        f = normalize(s, today)
+        why = []
+        if f.set_aside_category and f.set_aside_category not in certs:
+            why.append(f"set-aside {f.set_aside_category} not held")
+        if f.naics and f.naics not in registered:
+            why.append(f"NAICS {f.naics} not registered")
+        if f.days_until_deadline is not None and f.days_until_deadline < MIN_DAYS:
+            why.append(f"only {f.days_until_deadline} days left")
+        decisions.append(ScreenDecision(notice_id=f.notice_id, priority="skip" if why else "deep_triage",
+                                        reason="; ".join(why) or "passes metadata gates"))
+    # most time left first, so the deep triage budget goes where a bid is still possible
+    days = {s["noticeId"]: normalize(s, today).days_until_deadline or -1 for s in summaries}
+    decisions.sort(key=lambda x: (x.priority != "deep_triage", -days[x.notice_id]))
+    return ScreenResult(decisions=decisions)
 
 
 def skill_text() -> str:

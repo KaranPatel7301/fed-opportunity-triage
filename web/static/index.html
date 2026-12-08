@@ -230,17 +230,17 @@ function showBrief({ result: r, error }) {
     ${r.breaks.length ? `<table class="breaks"><tr><th>Stage</th><th>Field</th><th>Found</th><th>Resolution</th><th>Note</th></tr>${brk}</table>` : '<span class="empty">None. Every citation, award id and extracted field matched its source.</span>'}
 
     <h3>What they're buying</h3>${claims(n.scope)}
-    <h3>Fit and gaps</h3>${claims(n.fit)}
-    <h3>Competition</h3>${claims(n.competition)}
-    ${inc ? `<table style="margin-top:8px"><tr><th>Incumbent</th><th>Awards</th><th>Total (computed)</th><th>Relevance</th></tr>${inc}</table>
-      <div class="why" style="font-size:12px;margin-top:6px">Comparable awards: ${money(r.intel.comparable_low_usd)} to ${money(r.intel.comparable_high_usd)}, median ${money(r.intel.comparable_median_usd)} across ${r.intel.awards_seen} records · confidence ${esc(r.intel.confidence)}</div>` : ""}
+    <h3>Gaps</h3>${claims(n.fit)}
+    <h3>Competition</h3>
+    ${inc ? `<table><tr><th>Incumbent</th><th>Awards</th><th>Total (computed)</th><th>Relevance</th></tr>${inc}</table>
+      <div class="why" style="font-size:12px;margin-top:6px">Comparable awards: ${money(r.intel.comparable_low_usd)} to ${money(r.intel.comparable_high_usd)}, median ${money(r.intel.comparable_median_usd)} across ${r.intel.awards_seen} records · confidence ${esc(r.intel.confidence)}</div>` : '<span class="empty">No related awards found.</span>'}
 
     <div class="cols">
       <div><h3>Next steps</h3><ul class="claims">${n.next_steps.map(s => `<li>${esc(s)}</li>`).join("")}</ul></div>
       <div><h3>Questions for the CO</h3><ul class="claims">${n.open_questions.map(s => `<li>${esc(s)}</li>`).join("")}</ul></div>
     </div>
 
-    <div class="audit">Grounding ${g.passed}/${g.checked} claims verified · ${r.revisions} revision(s) · ${g.removed_claims.length} removed ·
+    <div class="audit">Grounding ${g.passed}/${g.checked} claims verified · ${g.removed_claims.length} removed · brief written by code ·
       ${a.decided_by_code} decisions by code, ${a.decided_by_model} by model · input ${esc(a.input_hash)} · prompts ${esc(a.prompt_version)}
       ${a.cache_hits.length ? " · replayed: " + esc(a.cache_hits.join(", ")) : ""} · ${r.elapsed_s}s</div>`;
 

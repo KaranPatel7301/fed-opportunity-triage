@@ -10,8 +10,8 @@ judgment, and everything it returns is checked before the next stage sees it.
     4 reconcile  code    verify every citation; compare extracted fields to Facts; log breaks
     5 enrich     both    baseline award search (code) + intel agent (model) -> verify ids, recompute $ (code)
     6 score      both    gates, compliance, scale (code) + 3 judgment scores (model) -> total, rec (code)
-    7 write      model   narrative only; tables are rendered by code
-    8 verify     code    grounding check, one revision, fail closed
+    7 write      code    the brief is assembled from verified data by templates
+    8 verify     code    final citation check; anything unverified is removed
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from mcp.client.stdio import StdioServerParameters
 from pydantic import BaseModel
 
 from triage import rules
-from triage.agents import extractor, grounding, intel, judge, screen, writer
+from triage.agents import extractor, grounding, intel, judge
 from triage.config import REPO_ROOT, settings
 from triage.llm import LLM, PROMPT_VERSION, McpTools
 from triage.schemas import (
@@ -51,7 +51,7 @@ PARA_LINE = re.compile(r"^\[([^\]]+#p\d+)\] (.*)$", re.M)
 
 STAGES = [
     ("ingest", "code"), ("normalize", "code"), ("extract", "model"), ("reconcile", "code"),
-    ("enrich", "code + model"), ("score", "code + model"), ("write", "model"), ("verify", "code"),
+    ("enrich", "code + model"), ("score", "code + model"), ("write", "code"), ("verify", "code"),
 ]  # fmt: skip
 
 
@@ -80,10 +80,8 @@ class RunResult(BaseModel):
     decision: Decision
     narrative: Narrative
     narrative_grounding: grounding.GroundingReport
-    first_draft_grounding: grounding.GroundingReport
     breaks: list[Break]
     degraded: list[str]  # model stages that failed and used a deterministic fallback
-    revisions: int
     audit: Audit
     elapsed_s: float
     cost: dict[str, Any]
@@ -127,7 +125,14 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
     ]
     documents = "\n\n".join(doc_texts)
     paragraphs = {pid: text for t in doc_texts for pid, text in PARA_LINE.findall(t)}
-    meta = {k: v for k, v in opp.items() if k != "documents"}
+    meta = {k: v for k, v in opp.items() if k not in ("documents", "documentProblems")}
+    for problem in opp.get("documentProblems", []):
+        breaks.append(Break(stage="ingest", field="document", system_of_record=None, found=problem,
+                            resolution="needs_review", note="Skipped; the run continued with the other documents."))
+    if not paragraphs:
+        breaks.append(Break(stage="ingest", field="documents", system_of_record=None, found="no readable text",
+                            resolution="needs_review", note="Only SAM.gov metadata is available; requirements "
+                            "and clearance levels will be unknown."))
     input_hash = hashlib.sha256(json.dumps([meta, documents], sort_keys=True).encode()).hexdigest()[:16]
     trace.stage("ingest", "done", f"{len(opp['documents'])} documents, {len(paragraphs)} paragraphs")
 
@@ -148,6 +153,9 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
         baseline(),
     )
     trace.stage("extract", "done", f"{len(req.requirements)} requirements")
+    if '"error"' in baseline_text[:200]:
+        breaks.append(Break(stage="enrich", field="baseline_search", system_of_record=None, found=baseline_text[:160],
+                            resolution="needs_review", note="USAspending unavailable; scale scored as unknown."))
 
     # 4 reconcile ---------------------------------------------------------
     req, req_report, cite_breaks = grounding.check_extraction(req, paragraphs)
@@ -184,40 +192,27 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
     trace.stage("score", "done", f"{decision.recommendation} ({decision.total}/100)"
                                  + (", borderline" if decision.borderline else ""))
 
-    # 7 write -------------------------------------------------------------
-    trace.stage("write", "start")
-    known_awards = set(rules.parse_award_rows(tools.history))
-    narrative = await _guarded(
-        trace, "write", writer.write(llm, facts, documents, req, verified, decision),
-        lambda: rules.fallback_narrative(facts, req, verified, decision), breaks, degraded,
-    )
-    trace.stage("write", "done", f"{sum(len(getattr(narrative, s)) for s in grounding.SECTIONS)} claims")
+    # 7 write (code) ------------------------------------------------------
+    narrative = rules.build_narrative(facts, req, verified, decision, ms)
+    trace.stage("write", "done", f"{sum(len(getattr(narrative, s)) for s in grounding.SECTIONS)} claims, "
+                                 "written by code")
 
     # 8 verify ------------------------------------------------------------
-    trace.stage("verify", "start")
-    report = first_report = grounding.check_narrative(narrative, paragraphs, known_awards)
-    revisions = 0
+    # The brief is built from verified data, so this should always pass. It runs anyway as a
+    # last guard (defense in depth): anything that fails is removed and logged, never shown.
+    known_awards = set(rules.parse_award_rows(tools.history))
+    report = grounding.check_narrative(narrative, paragraphs, known_awards)
     if not report.ok:
-        revisions = 1
-        trace.emit("verify", "revise", summary=f"{len(report.issues)} unverified claims sent back to the writer")
-        draft = narrative
-        narrative = await _guarded(
-            trace, "verify", writer.revise(llm, facts, documents, req, verified, decision, draft, report),
-            lambda: draft, breaks, degraded,
-        )
-        report = grounding.check_narrative(narrative, paragraphs, known_awards)
-        if not report.ok:
-            narrative, removed = grounding.strip_failed(narrative, report)
-            report = report.model_copy(update={"removed_claims": removed})
-            breaks += [Break(stage="verify", field="claim", system_of_record=None, found=c, resolution="removed",
-                             note="Could not be verified after one revision.") for c in removed]
-    trace.stage("verify", "done", f"{report.passed}/{report.checked} claims verified, {revisions} revision(s)")
+        narrative, removed = grounding.strip_failed(narrative, report)
+        report = report.model_copy(update={"removed_claims": removed})
+        breaks += [Break(stage="verify", field="claim", system_of_record=None, found=c, resolution="removed",
+                         note="Failed the final citation check.") for c in removed]
+    trace.stage("verify", "done", f"{report.passed}/{report.checked} claims verified")
 
     audit = Audit(
         input_hash=input_hash,
         prompt_version=PROMPT_VERSION,
-        models={"extract": settings.fast_model, "intel": settings.fast_model, "judge": settings.fast_model,
-                "write": settings.strong_model},
+        models={"extract": settings.fast_model, "intel": settings.fast_model, "judge": settings.strong_model},
         cache_hits=llm.cache_hits,
         decided_by_code=len(gate_results) + len(code_lines) + 2,  # + total and recommendation
         decided_by_model=len(model_lines),
@@ -226,7 +221,7 @@ async def triage_one(notice_id: str, client: Client, trace: Trace, llm: LLM | No
     return RunResult(
         run_id=trace.run_id, facts=facts, opportunity=meta, requirements=req, requirements_grounding=req_report,
         intel=verified, model_scores=ms, decision=decision, narrative=narrative, narrative_grounding=report,
-        first_draft_grounding=first_report, breaks=breaks, degraded=degraded, revisions=revisions, audit=audit, elapsed_s=trace.elapsed(), cost=trace.cost(),
+        breaks=breaks, degraded=degraded, audit=audit, elapsed_s=trace.elapsed(), cost=trace.cost(),
         events=trace.events,
     )
 
@@ -247,19 +242,26 @@ async def scan(
     args = {k: v for k, v in {"keywords": keywords, "naics": naics, "limit": 15}.items() if v}
     found = await tools.call_json("orchestrator", "search_opportunities", args)
     found = [f for f in (found if isinstance(found, list) else [found]) if f]
+    if found and "error" in found[0]:
+        raise RuntimeError(f"SAM.gov search failed: {found[0].get('detail')}")
     if not found:
         return ScreenResult(decisions=[]), []
-    screened = await screen.screen(llm, found)
+    screened = rules.screen(found, rules.load_profile())
     picks = [d.notice_id for d in screened.decisions if d.priority == "deep_triage"][:top_k]
-    trace.emit("screener", "result", summary=f"{len(picks)} of {len(found)} picked for deep triage")
+    trace.emit("screen", "result", summary=f"{len(picks)} of {len(found)} picked for deep triage")
 
     sem = asyncio.Semaphore(concurrency)
 
-    async def run(nid: str) -> RunResult:
+    async def run(nid: str) -> RunResult | None:
         async with sem:
-            return await triage_one(nid, client, trace, llm)
+            try:
+                return await triage_one(nid, client, trace, llm)
+            except Exception as exc:  # noqa: BLE001 - one bad opportunity must not sink the batch
+                trace.emit("orchestrator", "failed", summary=f"{nid}: {type(exc).__name__}: {str(exc)[:200]}")
+                return None
 
-    return screened, list(await asyncio.gather(*(run(n) for n in picks)))
+    results = await asyncio.gather(*(run(n) for n in picks))
+    return screened, [r for r in results if r is not None]
 
 
 def save(result: RunResult) -> str:
@@ -302,7 +304,7 @@ def render_markdown(r: RunResult) -> str:
           f"- Set-aside: {f.set_aside_category or 'none'} (SAM code {f.set_aside_code or 'none'})",
           f"- Facility clearance: {r.requirements.facility_clearance_level}; personnel: "
           f"{r.requirements.personnel_clearance_level}; hosting: {r.requirements.hosting_level}", ""]
-    for title, sec in (("What they're buying", n.scope), ("Fit and gaps", n.fit), ("Competition", n.competition)):
+    for title, sec in (("What they're buying", n.scope), ("Gaps", n.fit), ("Competition", n.competition)):
         L.append(f"## {title}")
         L += [f"- {'' if c.kind == 'fact' else '_(judgment)_ '}{c.text}{_refs(c)}" for c in sec]
         L.append("")
@@ -318,7 +320,8 @@ def render_markdown(r: RunResult) -> str:
     L += ["## Next steps"] + [f"- {s}" for s in n.next_steps] + [""]
     L += ["## Open questions"] + [f"- {q}" for q in n.open_questions] + [""]
     g, a = r.narrative_grounding, r.audit
-    L.append(f"---\nGrounding {g.passed}/{g.checked} · {r.revisions} revision(s) · {len(g.removed_claims)} removed · "
+    L.append(f"---\nGrounding {g.passed}/{g.checked} · {len(g.removed_claims)} removed · "
+             f"fallbacks: {', '.join(r.degraded) or 'none'} · "
              f"{a.decided_by_code} decisions by code, {a.decided_by_model} by model · input {a.input_hash} · "
              f"prompts {a.prompt_version} · {r.elapsed_s}s")
     return "\n".join(L)

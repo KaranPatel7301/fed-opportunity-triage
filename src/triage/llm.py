@@ -25,7 +25,7 @@ from triage.config import settings
 from triage.trace import Trace
 
 # bump when prompts or schemas change, so the replay cache doesn't serve stale outputs
-PROMPT_VERSION = "2026-12-07.2"
+PROMPT_VERSION = "2026-12-07.3"
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -105,7 +105,12 @@ class McpTools:
     async def call_json(self, agent: str, name: str, args: dict[str, Any]) -> Any:
         self.trace.emit(agent, "tool_call", tool=name, args=args, summary=f"{name}({json.dumps(args)[:120]})")
         result = await self.client.call_tool(name, args)
-        blocks = [json.loads(c.text) for c in result.content if getattr(c, "text", None)]
+        texts = [c.text for c in result.content if getattr(c, "text", None)]
+        try:
+            blocks = [json.loads(t) for t in texts]
+        except json.JSONDecodeError:
+            # the server raised instead of returning an error object; surface it as one
+            return {"error": "ToolError", "detail": " ".join(texts)[:300] or "tool returned no content"}
         return blocks[0] if len(blocks) == 1 else blocks
 
 
