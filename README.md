@@ -60,13 +60,16 @@ cp .env.example .env            # add ANTHROPIC_API_KEY
 triage run DEMO-0001            # one opportunity, trace in the terminal
 triage serve                    # UI at http://127.0.0.1:8000
 pytest                          # full pipeline with a scripted LLM, no API key needed
-python evals/run_evals.py --mode scripted --repeat 3 --as-of 2026-12-08   # offline eval
+# Offline wiring check: the fake LLM returns fixed answers, so scripted agreement with
+# evals/labels.jsonl is not expected to be 100%. Use --mode fresh for live Claude.
+python evals/run_evals.py --mode scripted --repeat 3 --as-of 2026-12-08
 python evals/run_evals.py --mode fresh --repeat 3 --as-of 2026-12-08      # live Claude, 3 reps
 ```
 
 Live data: add `SAM_API_KEY` to `.env` and set `TRIAGE_MODE=live`. A personal SAM.gov key with
 no role is limited to 10 requests per day, so every response is cached under `.cache/` and
 reused. `triage scan --naics 541512 --top-k 3` searches, screens, and deep-triages the best few.
+For reproducible offline awards (the bundled 5-row corpus), set `TRIAGE_AWARD_SOURCE=fixtures`.
 
 Use with Claude Desktop by adding the server to its MCP config:
 
