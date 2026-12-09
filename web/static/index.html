@@ -435,8 +435,15 @@ function showBrief({ result: r, error }, o) {
     : "Contract value unknown: no same-work award with a usable amount";
   const brk = r.breaks.map(b => `<tr><td>${esc(b.stage)}</td><td>${esc(b.field)}</td><td class="why">${esc(b.found || "")}</td><td><span class="res ${b.resolution}">${human(b.resolution)}</span></td><td class="why">${esc(b.note)}</td></tr>`).join("");
   const g = r.narrative_grounding, a = r.audit;
+  // Same counters as the stats bar: cache_hit events vs live llm_call events.
+  const replayed = (r.events || []).filter(e => e.kind === "cache_hit").length || a.cache_hits.length;
+  const liveClaude = (r.events || []).filter(e => e.kind === "llm_call").length;
+  const replayNote = !replayed ? ""
+    : liveClaude === 0
+      ? `<div class="note replay">Replayed saved Claude outputs for identical inputs. No API calls. Tick “Fresh run” to call Claude live.</div>`
+      : `<div class="note replay">Replayed ${replayed} of ${replayed + liveClaude} Claude calls. Tick “Fresh run” to call the rest live.</div>`;
   const notes = [
-    a.cache_hits.length ? `<div class="note replay">Replayed saved Claude outputs for identical inputs. No API calls. Tick “Fresh run” to call Claude live.</div>` : "",
+    replayNote,
     (r.schema_version || 1) < 2 ? `<div class="note">Legacy result (schema ${r.schema_version || 1}): judgment scores were picked by the model and clearance, hosting and price evidence was not stored.</div>`
       : r.schema_version < 3 ? `<div class="note">Legacy result (schema 2): awards Claude left unclassified were not carried into the competition and value scores.</div>` : "",
     r.degraded.length ? `<div class="note bad">Fallback used for: ${esc(r.degraded.join(", "))}. Those parts come from deterministic code; see the breaks below.</div>` : "",
