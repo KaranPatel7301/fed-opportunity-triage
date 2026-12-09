@@ -264,7 +264,8 @@ class LLM:
         for turn in range(max_turns):
             last = turn == max_turns - 1 or exhausted()
             # Tool loops are multi-turn; adaptive thinking signatures break after a tool_result.
-            # Pin thinking off via the model-specific config so submit stays structured JSON.
+            # Use the model-specific thinking config (Sonnet: between_tools; Opus: adaptive) so
+            # submit stays structured JSON.
             resp = await self._create(
                 agent,
                 model,

@@ -58,7 +58,7 @@
   .headline { font-size:14.5px; font-weight:600; margin:0; }
   .bar { display:flex; height:8px; border-radius:99px; overflow:hidden; background:var(--line); margin-top:8px; }
   .bar span { display:block; height:100%; border-right:2px solid #fff; }
-  .bar .code { background:var(--code); } .bar .model { background:var(--model); }
+  .bar .code { background:var(--code); } .bar .model, .bar .model_labels { background:var(--model); }
   h3 { font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--soft); margin:22px 0 8px; }
   table { width:100%; border-collapse:collapse; font-size:13px; }
   th { text-align:left; font-size:11px; color:var(--faint); font-weight:600; text-transform:uppercase; letter-spacing:.05em; padding:6px 8px; border-bottom:1px solid var(--line); }
@@ -372,7 +372,7 @@ function summarize(r) {
     const open = unknown.map(g => `<b>${GATE_LABEL[g.gate]}</b>: ${esc(g.reasoning)}${gateEvidence(g)}`);
     (d.open_items || []).filter(t => t.startsWith("score could be")).forEach(t => open.push(`<b>Score</b>: ${esc(t)}`));
     r.breaks.filter(b => b.resolution === "needs_review").forEach(b => open.push(`<b>${esc(b.field === "model_step" ? `${b.stage[0].toUpperCase()}${b.stage.slice(1)} step` : human(b.field))}</b>: ${esc(b.note)}`));
-    return { lead: "Needs review: no recommendation until these are resolved.", items: open.length ? open : ["The judgment scores could not be produced."] };
+    return { lead: "Needs review: no recommendation until these are resolved.", items: open.length ? open : ["The fit labels could not be produced."] };
   }
   const band = d.total >= 70 ? "clears the 70-point bid line" : d.total >= 50 ? "lands between 50 and 70" : "falls below the 50-point line";
   const reqCites = ids => ids.map(i => reqs[i]).filter(Boolean).slice(0, 3).map(x => x.citations[0]).filter(Boolean).map(citeBtn).join("");

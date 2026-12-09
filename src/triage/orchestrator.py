@@ -9,7 +9,7 @@ judgment, and everything it returns is checked before the next stage sees it.
     3 extract    model   PWS text -> typed requirements with cited quotes
     4 reconcile  code    verify every citation; compare extracted fields to Facts; log breaks
     5 enrich     both    baseline award search (code) + intel agent (model) -> verify ids, recompute $ (code)
-    6 score      both    gates, compliance, scale (code) + 3 judgment scores (model) -> total, rec (code)
+    6 score      both    gates, compliance, scale (code) + fit labels (model) -> points, total, rec (code)
     7 write      code    the brief is assembled from verified data by templates
     8 verify     code    final citation check; anything unverified is removed
 """
@@ -328,9 +328,12 @@ async def triage_one(
     verified = verified.model_copy(update={"searches_ok": ok, "searches_failed": failed})
     breaks += intel_breaks
     n_inc = len(verified.incumbents)
+    n_removed = sum(b.resolution == "removed" for b in intel_breaks)
+    n_unclassified = sum(len(i.awards) for i in verified.unclassified)
     trace.stage("enrich", "done", f"{verified.awards_seen} awards seen, {n_inc} same-work incumbent"
                                   f"{'' if n_inc == 1 else 's'}, {len(verified.price_sample)} priced, "
-                                  f"{len(intel_breaks)} removed")
+                                  f"{n_removed} removed"
+                                  + (f", {n_unclassified} unclassified" if n_unclassified else ""))
 
     # 6 score -------------------------------------------------------------
     trace.stage("score", "start")

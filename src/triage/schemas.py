@@ -1,8 +1,9 @@
 """Typed contracts between stages.
 
 Two kinds of model here:
-- Model outputs (RequirementsExtraction, CompetitiveIntel, ModelScores, Narrative):
-  what Claude returns, validated by Pydantic before anything downstream sees it.
+- Model outputs (RequirementsExtraction, CompetitiveIntel, FitAssessment): what Claude
+  returns, validated by Pydantic before anything downstream sees it. ModelScores is legacy
+  (schema 1) and Narrative is written by code (rules.build_narrative).
 - Code outputs (Facts, Decision, Break, ...): computed deterministically by
   rules.py. Nothing in these comes from a model without being checked first.
 """

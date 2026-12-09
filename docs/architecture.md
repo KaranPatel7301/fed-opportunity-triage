@@ -18,10 +18,11 @@ flowchart LR
     W --> V[8 Verify<br/>code]
   end
   subgraph M["MCP server: fed-contracting-data"]
-    T1[search_opportunities] & T2[get_opportunity] & T3[read_document] & T4[search_awards]
+    T1[search_opportunities] & T5[list_saved_opportunities] & T2[get_opportunity] & T3[read_document] & T4[search_awards]
   end
   O <-- stdio --> M
   T1 & T2 & T3 --> SAM[(SAM.gov)]
+  T5 --> CACHE[(local cache)]
   T4 --> USA[(USAspending)]
 ```
 
@@ -116,6 +117,6 @@ requirement counts as not covered; each correction is a break.
 | Attachment download | Recorded in `_manifest.json` | Next run retries only the failures; still-missing files are reported every run |
 | USAspending | Error object | No price sample; scale unknown |
 | Extract (model) | Empty extraction | Clearance gate and compliance unknown; outcome `needs_review` |
-| Intel (model) | Largest baseline awards shown as unreviewed leads | Never incumbents, never priced; competitive position and scale unknown |
+| Intel (model) | Retrieved awards kept unclassified (no invented labels) | Never incumbents, never priced; competitive position and scale scored as a range |
 | Judge (model) | No labels | Technical match and past performance unknown; `needs_review` unless the bounds or a failed gate settle it |
-| Any model call | SDK retries 429 and 5xx with backoff first | |
+| Any model call | SDK retries 429/5xx (4 attempts, 60s timeout each); each stage capped at 120s | Deterministic fallback for that stage; run continues |

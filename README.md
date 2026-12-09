@@ -37,8 +37,8 @@ failed check is logged as a break, and missing data gives a score range instead 
 | 7 | Write the brief from verified data (templates) | code |
 | 8 | Verify every claim again; remove anything unverified | code |
 
-- **MCP server** (`src/triage/mcp_server.py`): `search_opportunities`, `get_opportunity`,
-  `read_document`, `search_awards`, plus the capability profile as a resource.
+- **MCP server** (`src/triage/mcp_server.py`): `search_opportunities`, `list_saved_opportunities`,
+  `get_opportunity`, `read_document`, `search_awards`, plus the capability profile as a resource.
 - **Rules engine** (`src/triage/rules.py`): normalize, reconcile, verify awards, gates, scoring
   formulas, missing-data bounds. No model calls.
 - **Agents** (`src/triage/agents/`): extractor (Sonnet), intel (Sonnet, MCP tool loop), judge (Opus).
